@@ -22,6 +22,8 @@ import json
 import re
 from datetime import datetime, timezone
 
+from clock_skew import assess_clock_skew, utc_epoch_now
+
 import paramiko
 import psycopg2
 import psycopg2.extras
@@ -777,7 +779,6 @@ INFRA_CSV_HEADERS = [
     "CheckedAtUTC",
 ]
 
-
 def _infra_server_roles_label(roles_text, main_db=False, roles_read_ok=False):
     roles = parse_server_roles_list(roles_text)
     if roles:
@@ -999,7 +1000,7 @@ def collect_infrastructure_probes(args):
             "CheckedAtUTC": ts,
         })
 
-        ssh_ok = ssh_fail = pm_ok = pm_fail = 0
+        ssh_ok = ssh_fail = pm_ok = pm_fail = clock_ok = clock_warn = clock_fail = 0
         for server in servers:
             name = str(server.get("name") or "").strip() or str(server.get("uid") or "server")
             host = str(server.get("default_ipaddr") or server.get("public_ipaddr") or "").strip()
@@ -1076,6 +1077,27 @@ def collect_infrastructure_probes(args):
             roles_label = _infra_server_roles_label(roles_text, main_db=main_db, roles_read_ok=roles_read_ok)
             rows[-1]["ServerRoles"] = roles_label
 
+            ref_epoch = utc_epoch_now()
+            try:
+                clock_result, clock_detail = assess_clock_skew(exec_fn, ref_epoch_utc=ref_epoch)
+            except Exception as exc:
+                clock_result, clock_detail = "FAIL", str(exc)
+            rows.append({
+                "CheckType": "clock_skew",
+                "TargetName": name,
+                "TargetHost": host,
+                "ServerRoles": roles_label,
+                "Result": clock_result,
+                "Detail": clock_detail,
+                "CheckedAtUTC": ts,
+            })
+            if clock_result == "OK":
+                clock_ok += 1
+            elif clock_result == "WARN":
+                clock_warn += 1
+            elif clock_result == "FAIL":
+                clock_fail += 1
+
             try:
                 text = exec_fn(PORTAL_MANAGE_STATUS_COMMAND)
                 result, detail = assess_portal_manage_for_server(roles_text, text, main_db=main_db)
@@ -1102,7 +1124,9 @@ def collect_infrastructure_probes(args):
 
         print(
             f"Wrote infrastructure probes to {out_path} "
-            f"(postgres={pg_result}, servers_ssh ok={ssh_ok} fail={ssh_fail}, portal_manage ok={pm_ok} fail={pm_fail})",
+            f"(postgres={pg_result}, servers_ssh ok={ssh_ok} fail={ssh_fail}, "
+            f"clock_skew ok={clock_ok} warn={clock_warn} fail={clock_fail}, "
+            f"portal_manage ok={pm_ok} fail={pm_fail})",
             flush=True,
         )
     except Exception as exc:
