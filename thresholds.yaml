@@ -6,6 +6,9 @@ filers:
   default:
     Connected:
       crit: { eq: false }
+    ClockSkewSeconds:
+      warn: { gt: 60 }
+      crit: { gt: 300 }
     uploadingFiles:
       warn: { gt: 10000 }
       crit: { gt: 30000 }
@@ -42,6 +45,11 @@ infrastructure:
   default:
     Result:
       crit: { eq: FAIL }
+  by_check:
+    clock_skew:
+      Result:
+        warn: { eq: WARN }
+        crit: { eq: FAIL }
 
 portal:
   servers:
