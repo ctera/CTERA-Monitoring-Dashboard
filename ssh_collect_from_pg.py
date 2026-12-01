@@ -282,6 +282,9 @@ fi
     return parse_replication_status(text)
 
 
+STORAGE_SNAPSHOT_RECENT_LIMIT = 10
+
+
 def parse_storage_snapshot_status(text):
     snapshot_names = []
     in_snapshots = False
@@ -305,15 +308,18 @@ def parse_storage_snapshot_status(text):
             "SnapshotCount": 0,
             "LatestSnapshot": "",
             "PreviousSnapshot": "",
+            "RecentSnapshots": "",
             "CollectionError": "",
         }
     latest = snapshot_names[-1] if snapshot_names else ""
     previous = snapshot_names[-2] if len(snapshot_names) >= 2 else ""
+    recent = snapshot_names[-STORAGE_SNAPSHOT_RECENT_LIMIT:]
     return {
         "Status": "OK",
         "SnapshotCount": len(snapshot_names),
         "LatestSnapshot": latest,
         "PreviousSnapshot": previous,
+        "RecentSnapshots": " | ".join(recent),
         "CollectionError": "",
     }
 
@@ -1591,6 +1597,7 @@ def main():
                             "Role": "MainDB",
                             "LatestSnapshot": snapshots["LatestSnapshot"],
                             "PreviousSnapshot": snapshots["PreviousSnapshot"],
+                            "RecentSnapshots": snapshots.get("RecentSnapshots", ""),
                             "SnapshotCount": snapshots["SnapshotCount"],
                             "Status": snapshots["Status"],
                             "CollectionError": snapshots["CollectionError"],
@@ -1604,6 +1611,7 @@ def main():
                         "Role": "MainDB",
                         "LatestSnapshot": "",
                         "PreviousSnapshot": "",
+                        "RecentSnapshots": "",
                         "SnapshotCount": "",
                         "Status": "ERROR",
                         "CollectionError": str(exc),
@@ -1729,6 +1737,7 @@ def main():
                     "Role": "MainDB",
                     "LatestSnapshot": "",
                     "PreviousSnapshot": "",
+                    "RecentSnapshots": "",
                     "SnapshotCount": "",
                     "Status": "ERROR",
                     "CollectionError": str(e),
@@ -1818,7 +1827,7 @@ def main():
     if args.snapshots_out:
         snapshot_headers = [
             "Name","Host","UID","Role",
-            "LatestSnapshot","PreviousSnapshot","SnapshotCount",
+            "LatestSnapshot","PreviousSnapshot","RecentSnapshots","SnapshotCount",
             "Status","CollectionError","RawOutput"
         ]
         tmp = args.snapshots_out + ".tmp"
