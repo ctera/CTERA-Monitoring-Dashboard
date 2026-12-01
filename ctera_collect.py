@@ -899,8 +899,8 @@ def write_status(self, p_filename, all_tenants):
             clock_skew_seconds, clock_skew_note = _collect_filer_clock_skew(
                 info,
                 filer,
-                cli_safe,
-                shell_safe,
+                lambda f, cmd: cli_safe(self, f, cmd),
+                lambda f, cmd: shell_safe(self, f, cmd),
                 _budget_ok,
                 _mode,
             )
