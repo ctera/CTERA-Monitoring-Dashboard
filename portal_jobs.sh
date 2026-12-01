@@ -105,7 +105,18 @@ collect_replace "${FEATHERDASH_DATA_DIR}/servers.csv" -o \
 collect_replace "${FEATHERDASH_DATA_DIR}/tasks.csv" -o \
   python ctera_collect.py -H "${CTERA_HOST}" -u "${CTERA_USERNAME}" -p "${CTERA_PASSWORD}" --mode tasks --global-admin
 
-rm -f "${FEATHERDASH_DB_DIR}"/*
+# Remove only pg_healthcheck outputs — do not delete replication_status.csv / snapshots.csv
+# (written by ssh_collect_from_pg.sh); a failed run after rm left the Snapshots tab empty.
+rm -f \
+  "${FEATHERDASH_DB_DIR}/long_running_queries.csv" \
+  "${FEATHERDASH_DB_DIR}/wraparound_database.csv" \
+  "${FEATHERDASH_DB_DIR}/wraparound_top_tables.csv" \
+  "${FEATHERDASH_DB_DIR}/wraparound_summary.csv" \
+  "${FEATHERDASH_DB_DIR}/vacuum_analyze_stats.csv" \
+  "${FEATHERDASH_DB_DIR}/table_sizes.csv" \
+  "${FEATHERDASH_DB_DIR}/table_bloat.csv" \
+  "${FEATHERDASH_DB_DIR}/index_bloat.csv" \
+  "${FEATHERDASH_DB_DIR}/licenses.csv"
 python pg_healthcheck.py --host "${LOCAL_PGHOST}" --port "${LOCAL_PGPORT}" --dbname "${PGDATABASE}" --user "${PGUSER}" --password "${PGPASSWORD}" --sslmode "${PG_SSLMODE}" --min-age-seconds 60 --format csv --outdir "${FEATHERDASH_DB_DIR}" --bloat-method community
 
 if [[ -n "${ROOT_KEY:-}" && -r "${ROOT_KEY}" ]]; then
