@@ -9224,7 +9224,7 @@ async function runAISummary(){
           </select>
         </div>
         {% if v.key == 'snapshots' %}
-        <div class="sub" style="margin:8px 0 10px 0;">Showing the latest 2 snapshots from MainDB when AWS EBS snapshot data is available.</div>
+        <div class="sub" style="margin:8px 0 10px 0;">One row per MainDB server. RecentSnapshots lists up to the 10 newest EBS snapshot names when storage status is available.</div>
         {% endif %}
         <div class="table-wrap">
           <table id="pgTable_{{ v.key }}">
@@ -10771,7 +10771,7 @@ def _build_pg_views(cfg, ext, include_severity=False):
         if not display_headers:
             display_headers = list(h)
         if key == "snapshots":
-            preferred = ["Name", "Host", "Role", "LatestSnapshot", "PreviousSnapshot", "SnapshotCount", "Status", "CollectionError"]
+            preferred = ["Name", "Host", "Role", "RecentSnapshots", "SnapshotCount", "LatestSnapshot", "PreviousSnapshot", "Status", "CollectionError"]
             display_headers = [col for col in preferred if col in h]
         pg_views.append({
             "key": key,
@@ -10794,8 +10794,6 @@ def _build_pg_topic_payload(cfg, ext, topic_key):
         raise ValueError("Unknown Postgres topic.")
     r, _ = read_csv_rows(view.get("path"))
     display_headers = list(view.get("display_headers") or [])
-    if topic_key == "snapshots":
-        r = r[:2]
     rows = []
     for row in r:
         rendered = []
