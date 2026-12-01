@@ -3835,6 +3835,7 @@ _INFRA_ALERT_CHECK_LABELS = {
     "postgres": "PostgreSQL",
     "server_ssh": "SSH",
     "portal_manage": "portal-manage",
+    "clock_skew": "Clock / NTP",
 }
 
 

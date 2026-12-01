@@ -6,9 +6,9 @@ This document lists what CTERA Monitoring Dashboard collects for each dataset an
 
 | Dataset | Fields Collected | Fields With Thresholds | Source Files |
 |---|---:|---:|---|
-| Filers | 32 | 7 | ctera_collect.py, thresholds.yaml |
+| Filers | 34 | 8 | ctera_collect.py, thresholds.yaml |
 | Tenants | 9 | 1 | pg_collect_tenants.py, thresholds.yaml |
-| Infrastructure | 6 | 1 | infra_probe.py, infra_jobs.sh, thresholds.yaml |
+| Infrastructure | 6 | 1 | ssh_collect_from_pg.py, infra_jobs.sh, thresholds.yaml |
 | Portal Servers | 4 | 1 | ctera_collect.py, thresholds.yaml |
 | Storage Nodes | 6 | 0 | ctera_collect.py, thresholds.yaml |
 | Portal Tasks | 9 | 2 | ctera_collect.py, thresholds.yaml |
@@ -29,7 +29,7 @@ This document lists what CTERA Monitoring Dashboard collects for each dataset an
 ## Notes
 
 - Storage nodes currently have no threshold rules in `thresholds.yaml`.
-- **Infrastructure probes** run on a separate schedule (default **10 minutes**). They use the same SSH paths as server metrics (`ssh_collect_from_pg.py --infra-out`): Postgres `SELECT 1`, SSH reachability per connected server, and `portal-manage.sh status` on every connected server. A host is an **application** server only when `/etc/ctera/.server_roles` lists **application** (JSON such as `["application"]`, or comma-separated roles). If roles omit application (e.g. `["main_db","catalog"]`), **portal_manage** shows **Result: Not application server** (not an alert). Application servers must show **CTERA Portal: Started**; **not running / stopped / failed** on that line is **FAIL** (alert). MainDB also expects **Database Service: running** (or PostgreSQL running) in `portal-manage status` when the server is flagged MainDB in Postgres.
+- **Infrastructure probes** run on a separate schedule (default **10 minutes**). They use the same SSH paths as server metrics (`ssh_collect_from_pg.py --infra-out`): Postgres `SELECT 1`, SSH reachability per connected server, **clock skew / NTP** (`clock_skew`: compares `date -u` on the server to the monitoring host; **FAIL** at 300s skew or NTP explicitly not synchronized; **WARN** at 60s skew), and `portal-manage.sh status` on every SSH-reachable server. A host is an **application** server only when `/etc/ctera/.server_roles` lists **application** (JSON such as `["application"]`, or comma-separated roles). If roles omit application (e.g. `["main_db","catalog"]`), **portal_manage** shows **Result: Not application server** (not an alert). Application servers must show **CTERA Portal: Started**; **not running / stopped / failed** on that line is **FAIL** (alert). MainDB also expects **Database Service: running** (or PostgreSQL running) in `portal-manage status` when the server is flagged MainDB in Postgres.
 - Licenses are collected and displayed, but the dashboard's license severity handling is mostly code-driven rather than configured in `thresholds.yaml`.
 - Portal tasks filter out ignored task names before display.
 - Server health includes separate Docker thresholds in addition to the main server-metrics thresholds.
@@ -64,7 +64,9 @@ This document lists what CTERA Monitoring Dashboard collects for each dataset an
 | AD Domain Status | Yes | ne Ok |  |  |
 | AD Mapping | Yes |  |  |  |
 | Alerts | Yes | ge 10 | ge 20 |  |
-| TimeServer | Yes |  |  |  |
+| TimeServer | Yes |  |  | NTP mode / zone / servers (configuration, not skew). |
+| ClockSkewSeconds | Yes | gt 60 | gt 300 | Absolute skew vs monitoring host UTC at collect time (API `proc.time`, CLI, or shell `date`). Empty when unreadable or filer offline. |
+| ClockSkewNote | Yes |  |  | How skew was measured or NTP/manual warning (display only). |
 | uptime | Yes |  |  |  |
 | Current Performance | Yes |  |  | Derived display column containing current CPU and memory together. |
 | Max CPU | Yes | ge 80 | ge 95 |  |
