@@ -6,7 +6,7 @@ This document lists what CTERA Monitoring Dashboard collects for each dataset an
 
 | Dataset | Fields Collected | Fields With Thresholds | Source Files |
 |---|---:|---:|---|
-| Filers | 34 | 8 | ctera_collect.py, thresholds.yaml |
+| Filers | 32 | 7 | ctera_collect.py, thresholds.yaml |
 | Tenants | 9 | 1 | pg_collect_tenants.py, thresholds.yaml |
 | Infrastructure | 6 | 1 | ssh_collect_from_pg.py, infra_jobs.sh, thresholds.yaml |
 | Portal Servers | 4 | 1 | ctera_collect.py, thresholds.yaml |
@@ -64,9 +64,7 @@ This document lists what CTERA Monitoring Dashboard collects for each dataset an
 | AD Domain Status | Yes | ne Ok |  |  |
 | AD Mapping | Yes |  |  |  |
 | Alerts | Yes | ge 10 | ge 20 |  |
-| TimeServer | Yes |  |  | NTP mode / zone / servers (configuration, not skew). |
-| ClockSkewSeconds | Yes | gt 60 | gt 300 | Absolute skew vs monitoring host UTC at collect time (API `proc.time`, CLI, or shell `date`). Empty when unreadable or filer offline. |
-| ClockSkewNote | Yes |  |  | How skew was measured or NTP/manual warning (display only). |
+| TimeServer | Yes |  |  |  |
 | uptime | Yes |  |  |  |
 | Current Performance | Yes |  |  | Derived display column containing current CPU and memory together. |
 | Max CPU | Yes | ge 80 | ge 95 |  |
