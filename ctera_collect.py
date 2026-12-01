@@ -33,6 +33,8 @@ from cterasdk import GlobalAdmin, ServicesPortal
 import cterasdk.settings
 import time
 
+from clock_skew import parse_utc_epoch_value, skew_seconds, utc_epoch_now
+
 
 # -------------------- Filer helpers --------------------
 def get_filer(self, device=None, tenant=None):
@@ -472,6 +474,8 @@ FILER_CSV_HEADER = [
     'AD Mapping',
     'Alerts',
     'TimeServer',
+    'ClockSkewSeconds',
+    'ClockSkewNote',
     'uptime',
     'Current Performance',
     'Max CPU',
@@ -892,6 +896,14 @@ def write_status(self, p_filename, all_tenants):
             _zone = safe_attr(TimeServer, 'TimeZone')
             _servers = safe_attr(TimeServer, 'NTPServer')
             time_s = (f"Mode: {_mode} Zone: {_zone} Servers: {_servers}")
+            clock_skew_seconds, clock_skew_note = _collect_filer_clock_skew(
+                info,
+                filer,
+                cli_safe,
+                shell_safe,
+                _budget_ok,
+                _mode,
+            )
 
             def get_max_cpu():
                 try:
@@ -1100,6 +1112,8 @@ def write_status(self, p_filename, all_tenants):
                     ad_mapping,
                     Alerts,
                     time_s,
+                    clock_skew_seconds,
+                    clock_skew_note,
                     uptime,
                     f"CPU: {_display_pct(curr_cpu)} Mem: {_display_pct(curr_mem)}",
                     max_cpu_value,
@@ -2068,6 +2082,106 @@ def first_scalar(value, default=''):
         except Exception:
             pass
     return text
+
+
+def _filer_ntp_config_unsynced(ntp_mode):
+    text = str(ntp_mode or "").strip().lower()
+    if not text or text in ("n/a", "unknown", "not applicable"):
+        return None
+    if "manual" in text or text in ("false", "0", "no", "disabled", "off"):
+        return True
+    if "sync" in text or "ntp" in text or text in ("true", "1", "yes", "on", "enabled", "automatic", "auto"):
+        return False
+    return None
+
+
+def _extract_epoch_from_mapping(obj):
+    if not isinstance(obj, dict):
+        return None
+    for key in (
+        "currentTime", "time", "epoch", "unixTime", "utcTime", "systemTime",
+        "now", "date", "timestamp", "value",
+    ):
+        if key in obj:
+            ep = parse_utc_epoch_value(obj.get(key))
+            if ep is not None:
+                return ep
+    for val in obj.values():
+        if isinstance(val, dict):
+            ep = _extract_epoch_from_mapping(val)
+            if ep is not None:
+                return ep
+    return None
+
+
+def _epoch_from_proc_time_info(info):
+    for path in (
+        "proc.time.currentTime", "proc.time.time", "proc.time.epoch",
+        "proc.time.unixTime", "proc.time.systemTime", "proc.time.utcTime",
+        "proc.time.now", "proc.time.date", "proc.time.timestamp",
+    ):
+        val = safe_attr(info, path, default=None)
+        if val not in (None, "N/A"):
+            ep = parse_utc_epoch_value(val)
+            if ep is not None:
+                return ep, f"api {path}"
+    return None, ""
+
+
+def _collect_filer_clock_skew(info, filer, cli_safe_fn, shell_safe_fn, budget_ok_fn, ntp_mode):
+    """Return (ClockSkewSeconds, ClockSkewNote) strings for the filer CSV."""
+    notes = []
+    ref_before = utc_epoch_now()
+    remote_epoch = None
+    source = ""
+
+    ep, src = _epoch_from_proc_time_info(info)
+    if ep is not None:
+        remote_epoch, source = ep, src
+
+    if remote_epoch is None and budget_ok_fn():
+        raw = cli_safe_fn(filer, "show /proc/time/")
+        if raw and str(raw).strip() not in ("Not Applicable", "N/A", ""):
+            parsed = _parse_filer_cli_json(raw)
+            if isinstance(parsed, dict):
+                ep = _extract_epoch_from_mapping(parsed)
+            else:
+                ep = parse_utc_epoch_value(parsed)
+            if ep is not None:
+                remote_epoch, source = ep, "cli show /proc/time/"
+
+    if remote_epoch is None and budget_ok_fn():
+        for leaf in ("currentTime", "time", "epoch", "unixTime", "systemTime"):
+            scalar = _cli_show_scalar(cli_safe_fn, filer, f"/proc/time/{leaf}", default="")
+            if scalar in ("", "N/A", "Not Applicable"):
+                continue
+            ep = parse_utc_epoch_value(scalar)
+            if ep is not None:
+                remote_epoch, source = ep, f"cli /proc/time/{leaf}"
+                break
+
+    if remote_epoch is None and budget_ok_fn():
+        out = shell_safe_fn(filer, "date -u +%s 2>/dev/null || date +%s 2>/dev/null")
+        if out and str(out).strip():
+            ep = parse_utc_epoch_value(out)
+            if ep is not None:
+                remote_epoch, source = ep, "shell date"
+
+    ref_after = utc_epoch_now()
+    ref = (ref_before + ref_after) // 2
+
+    if _filer_ntp_config_unsynced(ntp_mode) is True:
+        notes.append("NTP/manual time (config.time)")
+
+    if remote_epoch is None:
+        if notes:
+            return "", "; ".join(notes)
+        return "", "clock unreadable"
+
+    skew = skew_seconds(remote_epoch, ref)
+    if source:
+        notes.append(source)
+    return str(skew), "; ".join(notes) if notes else ""
 
 
 def main():
