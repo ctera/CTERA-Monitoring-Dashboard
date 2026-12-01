@@ -10772,7 +10772,7 @@ def _build_pg_views(cfg, ext, include_severity=False):
             display_headers = list(h)
         if key == "snapshots":
             preferred = ["Name", "Host", "Role", "RecentSnapshots", "SnapshotCount", "LatestSnapshot", "PreviousSnapshot", "Status", "CollectionError"]
-            display_headers = [col for col in preferred if col in h]
+            display_headers = [col for col in preferred if col in h] or list(preferred)
         pg_views.append({
             "key": key,
             "title": re.sub(r'[_]+', ' ', key).title(),
