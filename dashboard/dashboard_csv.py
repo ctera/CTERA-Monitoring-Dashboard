@@ -21,6 +21,12 @@ from cryptography.x509.oid import NameOID
 
 from openai import OpenAI
 
+from executive_summary import (
+    build_portal_executive_sections,
+    render_executive_summary_html,
+    render_executive_summary_plain,
+)
+
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_DIR = os.path.abspath(os.path.join(APP_DIR, ".."))
 CONF_PATH = os.path.join(APP_DIR, "config.yaml")
@@ -3643,6 +3649,135 @@ def _admin_enabled_environments_infra_health():
     return {"bad": bad, "warn": warn, "rows": rows}
 
 
+def _portal_admin_href(env):
+    fqdn = str((env or {}).get("portal_fqdn") or "").strip().rstrip("/")
+    if not fqdn:
+        return ""
+    if fqdn.startswith("http://") or fqdn.startswith("https://"):
+        base = fqdn
+    elif fqdn.startswith("global."):
+        base = f"https://{fqdn}"
+    else:
+        base = f"https://global.{fqdn}"
+    return base if base.endswith("/admin") else f"{base}/admin"
+
+
+def _active_alert_lines_for_env(env_id):
+    env_prefix = f"env:{env_id}|"
+    lines = []
+    try:
+        with _notifications_conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT dataset_key, field_name, severity, status
+                FROM alert_state
+                WHERE alert_key LIKE ? AND lower(status) = 'active'
+                ORDER BY last_seen DESC
+                """,
+                (f"{env_prefix}%",),
+            ).fetchall()
+        for row in rows:
+            ds = str(row["dataset_key"] or "").replace(env_prefix, "")
+            field = str(row["field_name"] or "").strip()
+            sev = str(row["severity"] or "").strip()
+            lines.append(f"{ds} — {field} ({sev})")
+    except Exception:
+        pass
+    return lines
+
+
+def _csv_path_abs(cfg, key_path):
+    path = str(key_path or "").strip()
+    if not path:
+        return ""
+    if not os.path.isabs(path):
+        path = os.path.join(APP_DIR, path)
+    return os.path.normpath(os.path.abspath(path))
+
+
+def _executive_summary_block(env):
+    cfg = load_conf_for_environment(env["id"])
+    ext = _load_dashboard_thresholds(cfg)
+    portal_cfg = cfg.get("portal") or {}
+    pg_cfg = cfg.get("postgres") or {}
+    base_dir = pg_cfg.get("base_dir") or ""
+
+    servers_rows, _ = read_csv_rows(portal_cfg.get("servers_csv"))
+    storage_rows, _ = read_csv_rows(portal_cfg.get("storage_csv"))
+    tasks_rows, _ = read_csv_rows(portal_cfg.get("tasks_csv"))
+    tasks_rows = filter_dashboard_tasks(tasks_rows)
+    licenses_rows, _ = read_csv_rows(portal_cfg.get("licenses_csv"))
+
+    metrics_csv = (cfg.get("servers_health") or {}).get("metrics_csv") or ""
+    hosts_rows, _ = read_csv_rows(_csv_path_abs(cfg, metrics_csv))
+
+    infra_csv = (cfg.get("infrastructure") or {}).get("probes_csv") or ""
+    infra_rows, _ = read_csv_rows(_csv_path_abs(cfg, infra_csv))
+
+    topics = (pg_cfg.get("topics") or {})
+    repl_rows, _ = read_csv_rows(os.path.join(base_dir, topics.get("replication_status", "replication_status.csv")))
+    snap_rows, _ = read_csv_rows(os.path.join(base_dir, topics.get("snapshots", "snapshots.csv")))
+    lrq_rows, _ = read_csv_rows(os.path.join(base_dir, topics.get("long_running_queries", "long_running_queries.csv")))
+
+    edge_rows, edge_headers = read_csv_rows(cfg.get("csv_path"))
+    edge_rows, edge_headers = derive_fields(edge_rows, edge_headers, cfg)
+    warn_edge = make_edge_warn_fn(cfg.get("thresholds"), ext)
+    edge_counts = _count_row_severity(edge_rows, edge_headers, warn_edge)
+
+    warn_hosts = make_servers_health_warn_fn(ext)
+    warn_task = make_portal_warn_fn(ext, "tasks")
+    warn_storage = make_portal_warn_fn(ext, "storage")
+    warn_pg = make_pg_warn_fn(ext)
+
+    image, service = _portal_versions_from_hosts_rows(hosts_rows)
+    if not image:
+        fb_image, fb_service = _portal_versions_from_infra_rows(infra_rows)
+        image = image or fb_image
+        service = service or fb_service
+
+    sections = build_portal_executive_sections(
+        hosts_rows=hosts_rows,
+        servers_rows=servers_rows,
+        storage_rows=storage_rows,
+        tasks_rows=tasks_rows,
+        licenses_rows=licenses_rows,
+        repl_rows=repl_rows,
+        snap_rows=snap_rows,
+        lrq_rows=lrq_rows,
+        infra_rows=infra_rows,
+        edge_bad=int(edge_counts.get("bad") or 0),
+        edge_warn=int(edge_counts.get("warn") or 0),
+        active_alerts=_active_alert_lines_for_env(env["id"]),
+        portal_image_version=image,
+        portal_service_version=service,
+        warn_hosts=warn_hosts,
+        warn_task=warn_task,
+        warn_pg=warn_pg,
+        warn_storage=warn_storage,
+    )
+    title = str(env.get("name") or env.get("environment_name") or "Portal").strip()
+    return {"title": title, "href": _portal_admin_href(env), "sections": sections}
+
+
+def _build_executive_summary_payload(current_env_id):
+    blocks = []
+    if current_env_id:
+        env = _get_environment(current_env_id, include_secret=False) or {}
+        if env.get("enabled"):
+            blocks.append(_executive_summary_block(env))
+    else:
+        for env in _list_environments(include_secret=False):
+            if not env.get("enabled"):
+                continue
+            blocks.append(_executive_summary_block(env))
+    return {
+        "blocks": blocks,
+        "html": render_executive_summary_html(blocks),
+        "plain": render_executive_summary_plain(blocks),
+        "portal_count": len(blocks),
+    }
+
+
 def _environment_payload():
     items = _list_environments(include_secret=False)
     for item in items:
@@ -4847,8 +4982,17 @@ HTML = """
 
     /* sub-tabs (for Postgres) */
     .subtabs { display:flex; gap:8px; margin: 8px 0 12px; flex-wrap: wrap; }
-    .subbtn, .healthsubbtn, .portalsubbtn, .tenantsubbtn { padding:6px 10px; border:1px solid var(--border); border-bottom:none; border-top-left-radius:8px; border-top-right-radius:8px; background:#fff; color: var(--primary); cursor:pointer; position: relative; font-family:inherit; font-size:14px; font-weight:400; }
-    .subbtn.active, .healthsubbtn.active, .portalsubbtn.active, .tenantsubbtn.active { border-color: var(--accent); color:#fff; background: var(--accent); }
+    .subbtn, .healthsubbtn, .portalsubbtn, .tenantsubbtn, .overviewsubbtn { padding:6px 10px; border:1px solid var(--border); border-bottom:none; border-top-left-radius:8px; border-top-right-radius:8px; background:#fff; color: var(--primary); cursor:pointer; position: relative; font-family:inherit; font-size:14px; font-weight:400; }
+    .subbtn.active, .healthsubbtn.active, .portalsubbtn.active, .tenantsubbtn.active, .overviewsubbtn.active { border-color: var(--accent); color:#fff; background: var(--accent); }
+    .exec-summary-wrap { font-size:14px; line-height:1.55; max-width: 920px; }
+    .exec-summary-portal { margin: 18px 0 8px; font-size: 17px; }
+    .exec-summary-portal a { color: var(--accent); text-decoration: none; }
+    .exec-summary-portal a:hover { text-decoration: underline; }
+    .exec-summary-list { margin: 4px 0 8px; padding-left: 22px; }
+    .exec-summary-list .exec-summary-list { margin-top: 4px; }
+    .exec-summary-muted { color: var(--muted); }
+    .exec-summary-gap { height: 8px; }
+    .exec-summary-plain { width: 100%; min-height: 280px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; line-height: 1.45; }
     .badge { position:absolute; top:-8px; right:-8px; background:#ec4899; color:#fff; font-size:12px; line-height:16px; padding:0 6px; border-radius: 999px; border:2px solid #fff; }
 
     .controls { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom: 8px; }
@@ -5240,6 +5384,51 @@ HTML = """
     function loadHealthActive(){
       try{ return localStorage.getItem('fd.healthActive') || 'health_overview'; }catch(e){ return 'health_overview'; }
     }
+    function saveOverviewActive(sub){
+      try{ localStorage.setItem('fd.overviewActive', sub); }catch(e){}
+    }
+    function loadOverviewActive(){
+      try{ return localStorage.getItem('fd.overviewActive') || 'overview_dashboard'; }catch(e){ return 'overview_dashboard'; }
+    }
+    function showOverviewTab(id){
+      document.querySelectorAll('.overviewpane').forEach(p => p.style.display = 'none');
+      const pane = document.getElementById(id);
+      if (pane) pane.style.display = '';
+      document.querySelectorAll('.overviewsubbtn').forEach(b => b.classList.remove('active'));
+      const btn = document.querySelector('[data-overview-sub="'+id+'"]');
+      if (btn) btn.classList.add('active');
+      saveOverviewActive(id);
+    }
+    async function copyExecutiveSummaryPlain(){
+      const ta = document.getElementById('executiveSummaryPlain');
+      const note = document.getElementById('executiveSummaryCopyNote');
+      let text = ta ? (ta.value || '').trim() : '';
+      if (!text) {
+        try {
+          const env = effectiveEnvironmentContext();
+          if (env === 'admin') env = '';
+          const qs = env ? ('?env=' + encodeURIComponent(env)) : '';
+          const res = await fetch('/executive_summary?format=text' + qs, { headers: { 'Accept': 'text/plain' } });
+          text = await res.text();
+        } catch (e) {
+          if (note) note.textContent = 'Copy failed.';
+          return;
+        }
+      }
+      try {
+        if (ta && !ta.value) ta.value = text;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+        } else if (ta) {
+          ta.focus(); ta.select();
+          document.execCommand('copy');
+        }
+        if (note) note.textContent = 'Copied to clipboard.';
+      } catch (e) {
+        if (note) note.textContent = 'Copy failed — select text in the box and copy manually.';
+      }
+    }
+
     function showHealthTab(id){
       document.querySelectorAll('.healthpane').forEach(p => p.style.display = 'none');
       const pane = document.getElementById(id);
@@ -7530,6 +7719,7 @@ async function runAISummary(){
         renderEnvironmentSelector();
         showTab(initialTab);
         if (document.getElementById('tenants')) { showTenantSubTab(loadTenantActive()); }
+        if (document.getElementById('overview')) { showOverviewTab(loadOverviewActive()); }
         if (document.getElementById('portal')) { showPortalTab(loadPortalActive()); }
         if (document.getElementById('pg')) { showPgTab(loadPgActive()); }
         if (document.getElementById('svrhlth')) { showHealthTab(loadHealthActive()); }
@@ -7779,6 +7969,12 @@ async function runAISummary(){
 
   <!-- OVERVIEW -->
   <div id="overview" class="tabpane" style="display:none">
+    <div class="subtabs" style="margin-bottom:12px;">
+      <button type="button" class="overviewsubbtn" data-overview-sub="overview_dashboard" onclick="showOverviewTab('overview_dashboard')">Dashboard</button>
+      <button type="button" class="overviewsubbtn" data-overview-sub="overview_summary" onclick="showOverviewTab('overview_summary')">Executive Summary</button>
+    </div>
+
+    <div id="overview_dashboard" class="overviewpane" style="display:none">
     <div class="hero-grid">
       <section class="hero-panel">
         <div class="hero-title">
@@ -7844,6 +8040,27 @@ async function runAISummary(){
           {% endfor %}
         </div>
       </aside>
+    </div>
+    </div>
+
+    <div id="overview_summary" class="overviewpane" style="display:none">
+      <section class="hero-panel">
+        <div class="hero-title">
+          <div>
+            <h2>Executive Summary</h2>
+            <div class="hero-sub">Kevin-style status bullets generated from dashboard data only — one block per {% if executive_summary.portal_count == 1 %}selected portal{% else %}enabled portal ({{ executive_summary.portal_count }}){% endif %}. Copy the plain text to paste into email or Teams.</div>
+          </div>
+          <div class="ops-actions">
+            <button type="button" class="ops-btn primary" onclick="copyExecutiveSummaryPlain()">Copy plain text</button>
+            <span id="executiveSummaryCopyNote" class="refresh-note"></span>
+          </div>
+        </div>
+        {{ executive_summary.html|safe }}
+        <details style="margin-top:16px;">
+          <summary class="hero-sub" style="cursor:pointer;">Plain text (editable)</summary>
+          <textarea id="executiveSummaryPlain" class="threshold-input exec-summary-plain" readonly>{{ executive_summary.plain }}</textarea>
+        </details>
+      </section>
     </div>
 
   </div>
@@ -11015,6 +11232,19 @@ def ai_summary():
         return jsonify({"summary": f"<p class='ai-muted'>Error generating AI summary: {e}</p>"}), 500
 
 
+@app.get("/executive_summary")
+def executive_summary_api():
+    payload = _build_executive_summary_payload(_request_environment_id())
+    fmt = str(request.args.get("format") or "json").strip().lower()
+    if fmt == "text":
+        return payload.get("plain") or "", 200, {"Content-Type": "text/plain; charset=utf-8"}
+    return jsonify({
+        "html": payload.get("html") or "",
+        "plain": payload.get("plain") or "",
+        "portal_count": payload.get("portal_count") or 0,
+    })
+
+
 @app.get("/")
 def index():
     global os
@@ -11299,6 +11529,8 @@ def index():
     else:
         overall_risk_label = "Healthy"
         overall_risk_class = "risk-low"
+    executive_summary = _build_executive_summary_payload(current_env_id)
+
     freshness_items = [
         {"label": "Tenants", "updated_utc": tenants_mtime},
         {"label": "Infrastructure", "updated_utc": infra_mtime},
@@ -11344,6 +11576,7 @@ def index():
         refresh_seconds=refresh_seconds, theme=theme, brand=brand,
         display_cell=display_cell, display_header=display_header,
         overview_cards=overview_cards, freshness_items=freshness_items,
+        executive_summary=executive_summary,
         overall_rows=overall_rows, overall_bad=overall_bad, overall_warn=overall_warn,
         overall_risk_label=overall_risk_label, overall_risk_class=overall_risk_class,
         infra_src=infra_src, infra_mtime=infra_mtime, infra_rows=infra_rows, infra_headers=infra_headers,
