@@ -1249,6 +1249,12 @@ def display_cell(header, value):
         return format_bytes(value)
     if _looks_like_percent_header(h):
         return format_percent(value)
+    if h == "recentsnapshots":
+        text = str(value or "").strip()
+        if not text:
+            return ""
+        parts = [p.strip() for p in re.split(r"\s*\|\s*", text) if p.strip()]
+        return "\n".join(f"{idx}. {name}" for idx, name in enumerate(parts, start=1))
     return value
 
 
@@ -4895,6 +4901,7 @@ HTML = """
     .pill-muted { background:#e2e8f0; color:#475569; }
 
     .clipcell { max-width: {{ max_cell_px }}px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .snapshot-recent-cell { white-space: pre-wrap; max-width: min(520px, 42vw); vertical-align: top; line-height: 1.45; font-size: 12px; word-break: break-word; }
     .cell-actions { display:flex; gap:6px; margin-top:4px; }
     .btn-xs { font-size: 12px; padding: 4px 8px; border-radius: 6px; }
 
@@ -5144,8 +5151,14 @@ HTML = """
         tbody.innerHTML = '<tr><td colspan=\"99\" class=\"sub\">No data returned.</td></tr>';
         return;
       }
+      const headers = data.headers || [];
+      const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
       const rowsHtml = data.rows.map(row => {
-        const cells = row.map(cell => `<td class="${cell.className || ''}">${cell.text || ''}</td>`).join('');
+        const cells = row.map((cell, idx) => {
+          const h = headers[idx] || '';
+          const snapCls = (data.is_snapshots && h === 'RecentSnapshots') ? ' snapshot-recent-cell' : '';
+          return `<td class="${(cell.className || '') + snapCls}">${esc(cell.text)}</td>`;
+        }).join('');
         return `<tr>${cells}</tr>`;
       }).join('');
       tbody.innerHTML = rowsHtml || '<tr><td colspan=\"99\" class=\"sub\">No rows.</td></tr>';
@@ -10771,7 +10784,7 @@ def _build_pg_views(cfg, ext, include_severity=False):
         if not display_headers:
             display_headers = list(h)
         if key == "snapshots":
-            preferred = ["Name", "Host", "Role", "RecentSnapshots", "SnapshotCount", "LatestSnapshot", "PreviousSnapshot", "Status", "CollectionError"]
+            preferred = ["Name", "Host", "Role", "RecentSnapshots", "SnapshotCount", "Status", "CollectionError"]
             display_headers = [col for col in preferred if col in h] or list(preferred)
         pg_views.append({
             "key": key,
