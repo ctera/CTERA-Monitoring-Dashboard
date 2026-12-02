@@ -37,14 +37,14 @@ s.close()
 PY
 }
 
-# Jump hop: JUMP_KEY, or JUMP_SSH_PASSWORD, or ROOT_KEY when the same runtime key is on the jump (legacy/bootstrap).
+# Jump hop: password (when set), else JUMP_KEY, else ROOT_KEY when the same key is on the jump (Azure/bootstrap).
 _portal_effective_jump_key() {
-  if [[ -n "${JUMP_KEY:-}" && -r "${JUMP_KEY}" ]]; then
-    echo "${JUMP_KEY}"
-    return 0
-  fi
   if [[ -n "${JUMP_SSH_PASSWORD:-}" ]]; then
     echo ""
+    return 0
+  fi
+  if [[ -n "${JUMP_KEY:-}" && -r "${JUMP_KEY}" ]]; then
+    echo "${JUMP_KEY}"
     return 0
   fi
   if [[ -n "${ROOT_KEY:-}" && -r "${ROOT_KEY}" ]]; then
