@@ -95,8 +95,10 @@ _portal_ssh_metrics_args_append() {
       --jump-user "${SERVER_SSH_USER}"
       --jump-key "${ROOT_KEY}"
     )
-  elif [[ "${JUMP_HOST_ENABLED}" =~ ^(1|true|yes|on)$ && "${LOCAL_PGHOST:-}" == "127.0.0.1" && -n "${LOCAL_MAINDB_SSH_PORT:-}" && "${metrics_ssh_host}" == "${PGHOST}" ]]; then
-    # UAT/public PGHOST: SSH on MainDB via postgres tunnel, then hop to app nodes (not bastion nested key path).
+  elif [[ "${JUMP_HOST_ENABLED}" =~ ^(1|true|yes|on)$ && "${LOCAL_PGHOST:-}" == "127.0.0.1" && -n "${LOCAL_MAINDB_SSH_PORT:-}" && "${metrics_ssh_host}" == "${PGHOST}" ]] \
+    && [[ ! "${PORTAL_TUNNEL_PRECONFIGURED:-}" =~ ^(1|true|yes|on)$ ]]; then
+    # UAT/public PGHOST: MainDB is already on PORTAL_TUNNEL_SOCKET (ProxyCommand hop). Python uses
+    # ControlMaster (-S), not a second TCP client to the -L forward (OpenSSH: "No existing session").
     [[ "${_log}" == "log" ]] && echo "SSH server metrics via tunneled MainDB SSH 127.0.0.1:${LOCAL_MAINDB_SSH_PORT} (${SERVER_SSH_USER})" >&2
     _out+=(
       --user "${SERVER_METRICS_TARGET_USER}"
