@@ -107,9 +107,14 @@ setup_portal_maindb_tunnel() {
     LOCAL_MAINDB_SSH_PORT="$(_portal_choose_free_port)"
     if [[ "${MAINDB_VIA_JUMP_PRECONFIGURED}" =~ ^(1|true|yes|on)$ ]]; then
       require_var MAINDB_JUMP_USERNAME
-      local REMOTE_PGPORT REMOTE_MAINDB_SSH_PORT REMOTE_BOOTSTRAP_LOG
+      local REMOTE_BOOTSTRAP_LOG
+      # Must not be `local`: values are expanded inside "$(ssh ...)" and empty locals break -L forwards.
       REMOTE_PGPORT="$(_portal_choose_free_port)"
       REMOTE_MAINDB_SSH_PORT="$(_portal_choose_free_port)"
+      if [[ -z "${REMOTE_PGPORT}" || -z "${REMOTE_MAINDB_SSH_PORT}" ]]; then
+        echo "Could not allocate remote tunnel ports on the jump host." >&2
+        return 1
+      fi
       PORTAL_JUMP_SOCKET="/tmp/ctera-monitoring-dashboard-jump-${RANDOM}-${RANDOM}.sock"
       PORTAL_JUMP_TARGET="${JUMP_SSH_USER}@${JUMP_HOST}"
       _portal_jump_ssh -M -S "${PORTAL_JUMP_SOCKET}" -fnNT \
