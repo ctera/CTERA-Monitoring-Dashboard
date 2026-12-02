@@ -3401,6 +3401,9 @@ def _write_runtime_env_file(env):
     os.makedirs(db_dir, exist_ok=True)
     pg_host = str(env.get("pg_host") or env.get("main_db_ip") or "").strip()
     root_key = str(env.get("ssh_key_path") or "").strip()
+    jump_key = str(env.get("jump_ssh_key_path") or "").strip()
+    jump_password = str(env.get("jump_ssh_password") or "").strip()
+    jump_mode = str(env.get("jump_ssh_mode") or "").strip().lower()
     ssh_user = str(env.get("ssh_username") or "root").strip() or "root"
     main_db_ssh_port = str(env.get("main_db_ssh_port") or "22").strip() or "22"
     jump_enabled = bool(env.get("jump_host_enabled"))
@@ -3422,10 +3425,12 @@ def _write_runtime_env_file(env):
         f"SERVER_SSH_USER={_env_quote_line(ssh_user)}",
         f"SERVER_SSH_PORT={_env_quote_line(main_db_ssh_port)}",
         f"ROOT_KEY={_env_quote_line(root_key)}",
+        f"JUMP_KEY={_env_quote_line(jump_key)}",
         f"JUMP_HOST_ENABLED={_env_quote_line('true' if jump_enabled else 'false')}",
         f"JUMP_HOST={_env_quote_line(jump_host)}",
         f"JUMP_SSH_PORT={_env_quote_line(jump_ssh_port)}",
         f"JUMP_SSH_USER={_env_quote_line(jump_user)}",
+        f"JUMP_SSH_PASSWORD={_env_quote_line(jump_password if jump_mode in {'root_password', 'user_password'} else '')}",
         f"MAINDB_VIA_JUMP_PRECONFIGURED={_env_quote_line('true' if env.get('main_db_via_jump_preconfigured') else 'false')}",
         f"MAINDB_JUMP_USERNAME={_env_quote_line(env.get('main_db_jump_username') or ssh_user)}",
         "SERVER_METRICS_MODE='jump'",

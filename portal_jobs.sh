@@ -47,6 +47,8 @@ JUMP_HOST_ENABLED="${JUMP_HOST_ENABLED:-false}"
 JUMP_HOST="${JUMP_HOST:-}"
 JUMP_SSH_USER="${JUMP_SSH_USER:-root}"
 JUMP_SSH_PORT="${JUMP_SSH_PORT:-22}"
+JUMP_KEY="${JUMP_KEY:-}"
+JUMP_SSH_PASSWORD="${JUMP_SSH_PASSWORD:-}"
 MAINDB_VIA_JUMP_PRECONFIGURED="${MAINDB_VIA_JUMP_PRECONFIGURED:-false}"
 MAINDB_JUMP_USERNAME="${MAINDB_JUMP_USERNAME:-${SERVER_SSH_USER}}"
 FEATHERDASH_DATA_DIR="${FEATHERDASH_DATA_DIR:-/var/lib/ctera-monitoring-dashboard/data}"
@@ -143,7 +145,8 @@ if [[ -n "${ROOT_KEY:-}" && -r "${ROOT_KEY}" ]]; then
         --jump-host "${JUMP_HOST}"
         --jump-port "${JUMP_SSH_PORT}"
         --jump-user "${JUMP_SSH_USER}"
-        --jump-key "${ROOT_KEY}"
+        --jump-key "${JUMP_KEY}"
+        --jump-password "${JUMP_SSH_PASSWORD}"
         --via-main-db-host "${PGHOST}"
         --via-main-db-port "${SERVER_SSH_PORT}"
         --via-main-db-user "${MAINDB_JUMP_USERNAME}"
@@ -155,7 +158,8 @@ if [[ -n "${ROOT_KEY:-}" && -r "${ROOT_KEY}" ]]; then
         --jump-host "${SERVER_METRICS_JUMP_HOST}"
         --jump-port "${SERVER_METRICS_JUMP_CONNECT_PORT:-${LOCAL_MAINDB_SSH_PORT:-22}}"
         --jump-user "${SERVER_METRICS_JUMP_USER}"
-        --jump-key "${ROOT_KEY}"
+        --jump-key "${JUMP_KEY}"
+        --jump-password "${JUMP_SSH_PASSWORD}"
       )
     fi
     if [[ -n "${SERVER_METRICS_JUMP_RUN_AS_USER}" ]]; then

@@ -969,8 +969,8 @@ def collect_infrastructure_probes(args):
                 args.jump_host,
                 args.jump_user or args.user,
                 port=args.jump_port,
-                pkey=jump_pkey or pkey,
-                password=(None if (jump_pkey or pkey) else args.password),
+                pkey=jump_pkey,
+                password=(None if jump_pkey else (getattr(args, "jump_password", None) or None)),
                 timeout=args.ssh_timeout,
             )
 
@@ -1285,6 +1285,7 @@ def main():
     ap.add_argument("--jump-port", type=int, default=22, help="SSH port for the jump host (default: 22)")
     ap.add_argument("--jump-user", default=None, help="SSH username for the jump host")
     ap.add_argument("--jump-key", default=None, help="SSH private key for the jump host")
+    ap.add_argument("--jump-password", default=None, help="SSH password for the jump host when no jump private key is set")
     ap.add_argument("--jump-passphrase", default=None, help="Passphrase for the jump host private key")
     ap.add_argument("--jump-run-as-user", default=None, help="Run onward ssh from jump host as this local user, usually ctera")
     ap.add_argument("--via-main-db-host", default=None, help="When jump-host access to MainDB is already configured, SSH onward to this MainDB host from the jump host")
@@ -1340,8 +1341,8 @@ def main():
             args.jump_host,
             args.jump_user or args.user,
             port=args.jump_port,
-            pkey=jump_pkey or pkey,
-            password=(None if (jump_pkey or pkey) else args.password),
+            pkey=jump_pkey,
+            password=(None if jump_pkey else (getattr(args, "jump_password", None) or None)),
             timeout=args.ssh_timeout
         )
 
