@@ -91,25 +91,6 @@ _portal_metrics_ssh_port() {
   fi
 }
 
-_portal_metrics_via_jump_hop() {
-  # Bastion → MainDB (UAT). AWS uses _portal_metrics_ssh_host to public IP instead (private PGHOST).
-  [[ "${JUMP_HOST_ENABLED}" =~ ^(1|true|yes|on)$ ]] || return 1
-  [[ -n "${JUMP_HOST:-}" && "${JUMP_HOST}" != "${PGHOST}" ]] || return 1
-  if [[ "${PGHOST}" =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[0-1])\.|192\.168\.) ]]; then
-    return 1
-  fi
-  if [[ "${MAINDB_VIA_JUMP_PRECONFIGURED}" =~ ^(1|true|yes|on)$ ]]; then
-    return 0
-  fi
-  if [[ "${PORTAL_TUNNEL_PRECONFIGURED:-}" =~ ^(1|true|yes|on)$ ]]; then
-    return 0
-  fi
-  if [[ -n "${JUMP_SSH_PASSWORD:-}" ]]; then
-    return 0
-  fi
-  return 1
-}
-
 mkdir -p "${FEATHERDASH_DATA_DIR}" "${FEATHERDASH_DB_DIR}"
 
 source "${SCRIPT_DIR}/venv/bin/activate"
@@ -184,11 +165,6 @@ if [[ -n "${ROOT_KEY:-}" && -r "${ROOT_KEY}" ]]; then
     # Tunneled 127.0.0.1 only when jump is enabled (UAT). Everything else uses PGHOST like pre-11q.
     metrics_ssh_host="$(_portal_metrics_ssh_host)"
     metrics_ssh_port="$(_portal_metrics_ssh_port "${metrics_ssh_host}")"
-    if _portal_metrics_via_jump_hop; then
-      echo "Metrics route: jump-hop (JUMP_HOST=${JUMP_HOST} MAINDB=${PGHOST} preconfig=${MAINDB_VIA_JUMP_PRECONFIGURED:-} tunnel_preconfig=${PORTAL_TUNNEL_PRECONFIGURED:-} jump_pw=$([[ -n "${JUMP_SSH_PASSWORD:-}" ]] && echo set || echo empty))" >&2
-    else
-      echo "Metrics route: not jump-hop (CONNECT_PORT=${SERVER_METRICS_JUMP_CONNECT_PORT:-} metrics_host=${metrics_ssh_host} PGHOST=${PGHOST} LOCAL_SSH=${LOCAL_MAINDB_SSH_PORT:-})" >&2
-    fi
     if [[ -n "${SERVER_METRICS_JUMP_CONNECT_PORT:-}" ]]; then
       echo "SSH server metrics via MainDB ${SERVER_METRICS_JUMP_HOST}:${SERVER_METRICS_JUMP_CONNECT_PORT} (${SERVER_METRICS_JUMP_USER})" >&2
       SSH_METRICS_ARGS+=(
@@ -210,10 +186,7 @@ if [[ -n "${ROOT_KEY:-}" && -r "${ROOT_KEY}" ]]; then
         --jump-key "${ROOT_KEY}"
       )
     elif [[ "${JUMP_HOST_ENABLED}" =~ ^(1|true|yes|on)$ && -n "${JUMP_HOST:-}" && "${JUMP_HOST}" != "${PGHOST}" \
-      && ! [[ "${PGHOST}" =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[0-1])\.|192\.168\.) ]] \
-      && { [[ "${MAINDB_VIA_JUMP_PRECONFIGURED}" =~ ^(1|true|yes|on)$ ]] \
-        || [[ "${PORTAL_TUNNEL_PRECONFIGURED:-}" =~ ^(1|true|yes|on)$ ]] \
-        || [[ -n "${JUMP_SSH_PASSWORD:-}" ]]; }; then
+      && ! [[ "${PGHOST}" =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[0-1])\.|192\.168\.) ]]; then
       echo "SSH server metrics via jump ${JUMP_HOST}:${JUMP_SSH_PORT} onward to MainDB ${PGHOST}:${SERVER_SSH_PORT} (${MAINDB_JUMP_USERNAME})" >&2
       SSH_METRICS_ARGS+=(
         --user "${SERVER_METRICS_TARGET_USER}"
