@@ -3404,6 +3404,9 @@ def _write_runtime_env_file(env):
     jump_key = str(env.get("jump_ssh_key_path") or "").strip()
     jump_password = str(env.get("jump_ssh_password") or "").strip()
     jump_mode = str(env.get("jump_ssh_mode") or "").strip().lower()
+    if (not jump_key or not os.path.exists(jump_key)) and not jump_password and jump_mode in {"root_key", "user_key"}:
+        if root_key and os.path.exists(root_key):
+            jump_key = root_key
     ssh_user = str(env.get("ssh_username") or "root").strip() or "root"
     main_db_ssh_port = str(env.get("main_db_ssh_port") or "22").strip() or "22"
     jump_enabled = bool(env.get("jump_host_enabled"))

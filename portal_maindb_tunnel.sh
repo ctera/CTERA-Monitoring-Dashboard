@@ -37,15 +37,34 @@ s.close()
 PY
 }
 
-# Jump hop uses JUMP_KEY or JUMP_SSH_PASSWORD; ROOT_KEY is for MainDB / onward collection only.
+# Jump hop: JUMP_KEY, or JUMP_SSH_PASSWORD, or ROOT_KEY when the same runtime key is on the jump (legacy/bootstrap).
+_portal_effective_jump_key() {
+  if [[ -n "${JUMP_KEY:-}" && -r "${JUMP_KEY}" ]]; then
+    echo "${JUMP_KEY}"
+    return 0
+  fi
+  if [[ -n "${JUMP_SSH_PASSWORD:-}" ]]; then
+    echo ""
+    return 0
+  fi
+  if [[ -n "${ROOT_KEY:-}" && -r "${ROOT_KEY}" ]]; then
+    echo "${ROOT_KEY}"
+    return 0
+  fi
+  echo ""
+  return 1
+}
+
 _portal_jump_ssh() {
   local extra=("$@")
+  local jump_identity
+  jump_identity="$(_portal_effective_jump_key)"
   local common=(
     -o StrictHostKeyChecking=no
     -o UserKnownHostsFile=/dev/null
   )
-  if [[ -n "${JUMP_KEY:-}" && -r "${JUMP_KEY}" ]]; then
-    ssh "${common[@]}" -o BatchMode=yes -o IdentitiesOnly=yes -i "${JUMP_KEY}" "${extra[@]}"
+  if [[ -n "${jump_identity}" ]]; then
+    ssh "${common[@]}" -o BatchMode=yes -o IdentitiesOnly=yes -i "${jump_identity}" "${extra[@]}"
     return $?
   fi
   if [[ -n "${JUMP_SSH_PASSWORD:-}" ]]; then
@@ -59,7 +78,7 @@ _portal_jump_ssh() {
       "${extra[@]}"
     return $?
   fi
-  echo "Jump SSH needs JUMP_KEY (jump private key) or JUMP_SSH_PASSWORD. ROOT_KEY is only for MainDB — do not use it for ${JUMP_SSH_USER}@${JUMP_HOST}." >&2
+  echo "Jump SSH needs JUMP_KEY, JUMP_SSH_PASSWORD, or ROOT_KEY when the same key is installed on the jump. (${JUMP_SSH_USER}@${JUMP_HOST})" >&2
   return 1
 }
 
@@ -72,8 +91,8 @@ setup_portal_maindb_tunnel() {
   if [[ "${JUMP_HOST_ENABLED}" =~ ^(1|true|yes|on)$ ]]; then
     require_var JUMP_HOST
     require_var JUMP_SSH_USER
-    if [[ -z "${JUMP_KEY:-}" || ! -r "${JUMP_KEY}" ]] && [[ -z "${JUMP_SSH_PASSWORD:-}" ]]; then
-      echo "Jump SSH credentials missing: set JUMP_KEY (jump-host key) or JUMP_SSH_PASSWORD in the portal runtime env." >&2
+    if [[ -z "$(_portal_effective_jump_key)" ]] && [[ -z "${JUMP_SSH_PASSWORD:-}" ]]; then
+      echo "Jump SSH credentials missing: set JUMP_KEY, JUMP_SSH_PASSWORD, or ROOT_KEY (same key on jump) in the portal runtime env." >&2
       return 1
     fi
     LOCAL_PGPORT="$(_portal_choose_free_port)"
@@ -132,13 +151,14 @@ setup_portal_maindb_tunnel() {
     else
       PORTAL_TUNNEL_SOCKET="/tmp/ctera-monitoring-dashboard-${RANDOM}-${RANDOM}.sock"
       PORTAL_TUNNEL_TARGET="${SERVER_SSH_USER}@${PGHOST}"
-      local PROXY_CMD
-      if [[ -n "${JUMP_KEY:-}" && -r "${JUMP_KEY}" ]]; then
-        PROXY_CMD="ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o IdentitiesOnly=yes -i ${JUMP_KEY} -p ${JUMP_SSH_PORT} -W %h:%p ${JUMP_SSH_USER}@${JUMP_HOST}"
+      local PROXY_CMD jump_identity
+      jump_identity="$(_portal_effective_jump_key)"
+      if [[ -n "${jump_identity}" ]]; then
+        PROXY_CMD="ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o IdentitiesOnly=yes -i ${jump_identity} -p ${JUMP_SSH_PORT} -W %h:%p ${JUMP_SSH_USER}@${JUMP_HOST}"
       elif [[ -n "${JUMP_SSH_PASSWORD:-}" && -x "$(command -v sshpass)" ]]; then
         PROXY_CMD="SSHPASS=${JUMP_SSH_PASSWORD@Q} sshpass -e ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p ${JUMP_SSH_PORT} -W %h:%p ${JUMP_SSH_USER}@${JUMP_HOST}"
       else
-        echo "Jump ProxyCommand needs JUMP_KEY or JUMP_SSH_PASSWORD+sshpass." >&2
+        echo "Jump ProxyCommand needs JUMP_KEY, ROOT_KEY (same key on jump), or JUMP_SSH_PASSWORD+sshpass." >&2
         return 1
       fi
       ssh -M -S "${PORTAL_TUNNEL_SOCKET}" -fnNT \

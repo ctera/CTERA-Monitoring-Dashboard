@@ -135,7 +135,7 @@ if [[ -n "${ROOT_KEY:-}" && -r "${ROOT_KEY}" ]]; then
           --jump-host "${JUMP_HOST}"
           --jump-port "${JUMP_SSH_PORT}"
           --jump-user "${JUMP_SSH_USER}"
-          --jump-key "${JUMP_KEY:-}"
+          --jump-key "${JUMP_KEY:-${ROOT_KEY}}"
           --jump-password "${JUMP_SSH_PASSWORD:-}"
           --via-main-db-host "${PGHOST}"
           --via-main-db-port "${SERVER_SSH_PORT}"
@@ -149,8 +149,8 @@ if [[ -n "${ROOT_KEY:-}" && -r "${ROOT_KEY}" ]]; then
         --jump-host "${SERVER_METRICS_JUMP_HOST}"
         --jump-port "${SERVER_METRICS_JUMP_CONNECT_PORT:-${LOCAL_MAINDB_SSH_PORT:-22}}"
         --jump-user "${SERVER_METRICS_JUMP_USER}"
-        --jump-key "${JUMP_KEY:-}"
-        --jump-password "${JUMP_SSH_PASSWORD:-}"
+          --jump-key "${JUMP_KEY:-${ROOT_KEY}}"
+          --jump-password "${JUMP_SSH_PASSWORD:-}"
       )
     fi
     if [[ -n "${SERVER_METRICS_JUMP_RUN_AS_USER}" ]]; then
