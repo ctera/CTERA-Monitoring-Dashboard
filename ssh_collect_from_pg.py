@@ -847,7 +847,21 @@ def _portal_manage_database_running(status_text):
     return False
 
 
-def assess_portal_manage_for_server(roles_text, status_text, main_db=False):
+def _portal_manage_database_explicitly_down(status_text):
+    for line in str(status_text or "").splitlines():
+        lower = line.lower()
+        if not (
+            re.search(r"\b(postgres|postgresql)\b", lower)
+            or "database service" in lower
+            or re.search(r"\bdatabase\b", lower)
+        ):
+            continue
+        if re.search(r"\b(stopped|failed|inactive|dead|not running)\b", lower):
+            return True
+    return False
+
+
+def assess_portal_manage_for_server(roles_text, status_text, main_db=False, *, catalog_postgres_ok=False):
     body = str(status_text or "")
     roles = parse_server_roles_list(roles_text)
     has_roles = bool(roles)
@@ -879,6 +893,12 @@ def assess_portal_manage_for_server(roles_text, status_text, main_db=False):
 
     if main_db:
         if not _portal_manage_database_running(body):
+            if catalog_postgres_ok and not _portal_manage_database_explicitly_down(body) and portal_reported_started(body):
+                image, service = parse_portal_manage_versions(body)
+                note = "catalog Postgres OK (no local Database Service line in portal-manage)"
+                if image or service:
+                    return "OK", f"CTERA Portal started | {note} | Image {image} | Service {service}"
+                return "OK", f"CTERA Portal started | {note}"
             return "FAIL", "MainDB: database service not reported running in portal-manage status"
 
     image, service = parse_portal_manage_versions(body)
@@ -1112,7 +1132,12 @@ def collect_infrastructure_probes(args):
 
             try:
                 text = exec_fn(PORTAL_MANAGE_STATUS_COMMAND)
-                result, detail = assess_portal_manage_for_server(roles_text, text, main_db=main_db)
+                result, detail = assess_portal_manage_for_server(
+                    roles_text,
+                    text,
+                    main_db=main_db,
+                    catalog_postgres_ok=(main_db and pg_result == "OK"),
+                )
             except Exception as exc:
                 if server_roles_include_application(roles_text):
                     result, detail = "FAIL", str(exc)
