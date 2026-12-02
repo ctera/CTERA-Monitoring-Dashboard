@@ -893,9 +893,11 @@ def assess_portal_manage_for_server(roles_text, status_text, main_db=False, *, c
 
     if main_db:
         if not _portal_manage_database_running(body):
-            if catalog_postgres_ok and not _portal_manage_database_explicitly_down(body) and portal_reported_started(body):
+            # Catalog SELECT 1 is authoritative on MainDB; portal-manage often reports local Database
+            # Service stopped/not running on RDS, external Postgres, or split-role layouts.
+            if catalog_postgres_ok and portal_reported_started(body):
                 image, service = parse_portal_manage_versions(body)
-                note = "catalog Postgres OK (no local Database Service line in portal-manage)"
+                note = "catalog Postgres OK (portal-manage local Database Service ignored)"
                 if image or service:
                     return "OK", f"CTERA Portal started | {note} | Image {image} | Service {service}"
                 return "OK", f"CTERA Portal started | {note}"
