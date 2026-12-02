@@ -71,6 +71,17 @@ require_var CTERA_PASSWORD
 require_var PGHOST
 require_var PGPASSWORD
 
+_portal_metrics_ssh_host() {
+  # Postgres may target RFC1918 PGHOST while SSH/metrics use the public jump address (AWS-style).
+  if [[ "${JUMP_HOST_ENABLED}" =~ ^(1|true|yes|on)$ && -n "${JUMP_HOST:-}" && "${JUMP_HOST}" != "${PGHOST}" ]]; then
+    if [[ "${PGHOST}" =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[0-1])\.|192\.168\.) ]]; then
+      echo "${JUMP_HOST}"
+      return 0
+    fi
+  fi
+  echo "${PGHOST}"
+}
+
 mkdir -p "${FEATHERDASH_DATA_DIR}" "${FEATHERDASH_DB_DIR}"
 
 source "${SCRIPT_DIR}/venv/bin/activate"
@@ -143,6 +154,8 @@ if [[ -n "${ROOT_KEY:-}" && -r "${ROOT_KEY}" ]]; then
   if [[ "${SERVER_METRICS_MODE}" == "jump" ]]; then
     # portal_maindb_tunnel.sh sets SERVER_METRICS_JUMP_CONNECT_PORT for direct MainDB SSH (no jump hop).
     # Tunneled 127.0.0.1 only when jump is enabled (UAT). Everything else uses PGHOST like pre-11q.
+    local metrics_ssh_host
+    metrics_ssh_host="$(_portal_metrics_ssh_host)"
     if [[ -n "${SERVER_METRICS_JUMP_CONNECT_PORT:-}" ]]; then
       echo "SSH server metrics via MainDB ${SERVER_METRICS_JUMP_HOST}:${SERVER_METRICS_JUMP_CONNECT_PORT} (${SERVER_METRICS_JUMP_USER})" >&2
       SSH_METRICS_ARGS+=(
@@ -151,6 +164,16 @@ if [[ -n "${ROOT_KEY:-}" && -r "${ROOT_KEY}" ]]; then
         --jump-host "${SERVER_METRICS_JUMP_HOST}"
         --jump-port "${SERVER_METRICS_JUMP_CONNECT_PORT}"
         --jump-user "${SERVER_METRICS_JUMP_USER}"
+        --jump-key "${ROOT_KEY}"
+      )
+    elif [[ "${metrics_ssh_host}" != "${PGHOST}" ]]; then
+      echo "SSH server metrics via MainDB ${metrics_ssh_host}:${SERVER_SSH_PORT} (${SERVER_SSH_USER})" >&2
+      SSH_METRICS_ARGS+=(
+        --user "${SERVER_METRICS_TARGET_USER}"
+        --key "${ROOT_KEY}"
+        --jump-host "${metrics_ssh_host}"
+        --jump-port "${SERVER_SSH_PORT}"
+        --jump-user "${SERVER_SSH_USER}"
         --jump-key "${ROOT_KEY}"
       )
     elif [[ "${JUMP_HOST_ENABLED}" =~ ^(1|true|yes|on)$ && "${LOCAL_PGHOST:-}" == "127.0.0.1" && -n "${LOCAL_MAINDB_SSH_PORT:-}" ]]; then
