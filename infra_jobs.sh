@@ -151,6 +151,16 @@ if [[ -n "${ROOT_KEY:-}" && -r "${ROOT_KEY}" ]]; then
         --jump-user "${SERVER_METRICS_JUMP_USER}"
         --jump-key "${ROOT_KEY}"
       )
+    elif [[ "${JUMP_HOST_ENABLED}" =~ ^(1|true|yes|on)$ && "${LOCAL_PGHOST:-}" == "127.0.0.1" && -n "${LOCAL_MAINDB_SSH_PORT:-}" ]]; then
+      # Prefer preconfigured jump tunnel to private MainDB before public jump-hop (AWS SaaS).
+      INFRA_ARGS+=(
+        --user "${SERVER_METRICS_TARGET_USER}"
+        --key "${ROOT_KEY}"
+        --jump-host "127.0.0.1"
+        --jump-port "${LOCAL_MAINDB_SSH_PORT}"
+        --jump-user "${SERVER_SSH_USER}"
+        --jump-key "${ROOT_KEY}"
+      )
     elif [[ "${metrics_ssh_host}" != "${PGHOST}" ]]; then
       INFRA_ARGS+=(
         --user "${SERVER_METRICS_TARGET_USER}"
@@ -173,15 +183,6 @@ if [[ -n "${ROOT_KEY:-}" && -r "${ROOT_KEY}" ]]; then
         --via-main-db-host "${PGHOST}"
         --via-main-db-port "${SERVER_SSH_PORT}"
         --via-main-db-user "${MAINDB_JUMP_USERNAME}"
-      )
-    elif [[ "${JUMP_HOST_ENABLED}" =~ ^(1|true|yes|on)$ && "${LOCAL_PGHOST:-}" == "127.0.0.1" && -n "${LOCAL_MAINDB_SSH_PORT:-}" ]]; then
-      INFRA_ARGS+=(
-        --user "${SERVER_METRICS_TARGET_USER}"
-        --key "${ROOT_KEY}"
-        --jump-host "127.0.0.1"
-        --jump-port "${LOCAL_MAINDB_SSH_PORT}"
-        --jump-user "${SERVER_SSH_USER}"
-        --jump-key "${ROOT_KEY}"
       )
     else
       INFRA_ARGS+=(
