@@ -38,6 +38,21 @@ cleanup_portal_maindb_tunnel() {
   fi
 }
 
+_portal_wait_tcp_listen() {
+  local host="$1"
+  local port="$2"
+  local max_wait="${3:-30}"
+  local i=0
+  while (( i < max_wait )); do
+    if timeout 1 bash -c "echo >/dev/tcp/${host}/${port}" 2>/dev/null; then
+      return 0
+    fi
+    sleep 0.5
+    i=$((i + 1))
+  done
+  return 1
+}
+
 _portal_choose_free_port() {
   local py=""
   if [[ -n "${VIRTUAL_ENV:-}" && -x "${VIRTUAL_ENV}/bin/python" ]]; then
@@ -245,6 +260,19 @@ setup_portal_maindb_tunnel() {
     return 1
   fi
 
+  if [[ "${LOCAL_PGHOST}" == "127.0.0.1" ]]; then
+    if ! _portal_wait_tcp_listen "127.0.0.1" "${LOCAL_PGPORT}" 40; then
+      echo "Local Postgres forward not listening on 127.0.0.1:${LOCAL_PGPORT} after tunnel setup." >&2
+      return 1
+    fi
+    if [[ -n "${LOCAL_MAINDB_SSH_PORT:-}" ]]; then
+      if ! _portal_wait_tcp_listen "127.0.0.1" "${LOCAL_MAINDB_SSH_PORT}" 40; then
+        echo "Local MainDB SSH forward not listening on 127.0.0.1:${LOCAL_MAINDB_SSH_PORT} after tunnel setup." >&2
+        return 1
+      fi
+    fi
+  fi
+
   PG_SSLMODE="${PG_SSLMODE:-disable}"
   unset PGSSLMODE PGSSLCERT PGSSLKEY PGSSLROOTCERT PGSSLCRL
 
@@ -257,6 +285,12 @@ setup_portal_maindb_tunnel() {
   export SERVER_METRICS_JUMP_USER
   if [[ -n "${SERVER_METRICS_JUMP_CONNECT_PORT:-}" ]]; then
     export SERVER_METRICS_JUMP_CONNECT_PORT
+  fi
+  if [[ -n "${PORTAL_TUNNEL_SOCKET:-}" ]]; then
+    export PORTAL_TUNNEL_SOCKET
+  fi
+  if [[ -n "${PORTAL_TUNNEL_TARGET:-}" ]]; then
+    export PORTAL_TUNNEL_TARGET
   fi
   if [[ -n "${PORTAL_TUNNEL_PRECONFIGURED:-}" ]]; then
     export PORTAL_TUNNEL_PRECONFIGURED
