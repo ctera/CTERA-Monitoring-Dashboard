@@ -25,6 +25,9 @@ FEATHERDASH_ENV_LABEL="${FEATHERDASH_ENV_NAME:-${CTERA_HOST:-portal}}"
 exec > >(timestamp_log) 2>&1
 
 echo "Starting infra_jobs.sh"
+if [[ -f "${SCRIPT_DIR}/VERSION" ]]; then
+  echo "Dashboard code version $(tr -d '\r\n' < "${SCRIPT_DIR}/VERSION")"
+fi
 
 PGHOST="${PGHOST:-${PGIP:-}}"
 PGPORT="${PGPORT:-5432}"
