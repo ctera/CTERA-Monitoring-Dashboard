@@ -71,30 +71,11 @@ require_var CTERA_PASSWORD
 require_var PGHOST
 require_var PGPASSWORD
 
-_portal_metrics_ssh_host() {
-  # Postgres may target RFC1918 PGHOST while SSH/metrics use the public jump address (AWS-style).
-  if [[ "${JUMP_HOST_ENABLED}" =~ ^(1|true|yes|on)$ && -n "${JUMP_HOST:-}" && "${JUMP_HOST}" != "${PGHOST}" ]]; then
-    if [[ "${PGHOST}" =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[0-1])\.|192\.168\.) ]]; then
-      echo "${JUMP_HOST}"
-      return 0
-    fi
-  fi
-  echo "${PGHOST}"
-}
-
-_portal_metrics_ssh_port() {
-  local host="${1:-${PGHOST}}"
-  if [[ "${host}" == "${JUMP_HOST:-}" && -n "${JUMP_SSH_PORT:-}" ]]; then
-    echo "${JUMP_SSH_PORT}"
-  else
-    echo "${SERVER_SSH_PORT}"
-  fi
-}
-
 mkdir -p "${FEATHERDASH_DATA_DIR}" "${FEATHERDASH_DB_DIR}"
 
 source "${SCRIPT_DIR}/venv/bin/activate"
 
+source "${SCRIPT_DIR}/portal_ssh_routing.sh"
 source "${SCRIPT_DIR}/portal_maindb_tunnel.sh"
 trap cleanup_portal_maindb_tunnel EXIT
 setup_portal_maindb_tunnel || exit 1
@@ -160,73 +141,7 @@ if [[ -n "${ROOT_KEY:-}" && -r "${ROOT_KEY}" ]]; then
     --replication-out "${FEATHERDASH_DB_DIR}/replication_status.csv"
     --snapshots-out "${FEATHERDASH_DB_DIR}/snapshots.csv"
   )
-  if [[ "${SERVER_METRICS_MODE}" == "jump" ]]; then
-    # portal_maindb_tunnel.sh sets SERVER_METRICS_JUMP_CONNECT_PORT for direct MainDB SSH (no jump hop).
-    # Tunneled 127.0.0.1 only when jump is enabled (UAT). Everything else uses PGHOST like pre-11q.
-    metrics_ssh_host="$(_portal_metrics_ssh_host)"
-    metrics_ssh_port="$(_portal_metrics_ssh_port "${metrics_ssh_host}")"
-    if [[ -n "${SERVER_METRICS_JUMP_CONNECT_PORT:-}" ]]; then
-      echo "SSH server metrics via MainDB ${SERVER_METRICS_JUMP_HOST}:${SERVER_METRICS_JUMP_CONNECT_PORT} (${SERVER_METRICS_JUMP_USER})" >&2
-      SSH_METRICS_ARGS+=(
-        --user "${SERVER_METRICS_TARGET_USER}"
-        --key "${ROOT_KEY}"
-        --jump-host "${SERVER_METRICS_JUMP_HOST}"
-        --jump-port "${SERVER_METRICS_JUMP_CONNECT_PORT}"
-        --jump-user "${SERVER_METRICS_JUMP_USER}"
-        --jump-key "${ROOT_KEY}"
-      )
-    elif [[ "${metrics_ssh_host}" != "${PGHOST}" ]]; then
-      echo "SSH server metrics via MainDB ${metrics_ssh_host}:${metrics_ssh_port} (${SERVER_SSH_USER})" >&2
-      SSH_METRICS_ARGS+=(
-        --user "${SERVER_METRICS_TARGET_USER}"
-        --key "${ROOT_KEY}"
-        --jump-host "${metrics_ssh_host}"
-        --jump-port "${metrics_ssh_port}"
-        --jump-user "${SERVER_SSH_USER}"
-        --jump-key "${ROOT_KEY}"
-      )
-    elif [[ "${JUMP_HOST_ENABLED}" =~ ^(1|true|yes|on)$ && "${LOCAL_PGHOST:-}" == "127.0.0.1" && -n "${LOCAL_MAINDB_SSH_PORT:-}" ]]; then
-      echo "SSH server metrics via tunneled MainDB SSH 127.0.0.1:${LOCAL_MAINDB_SSH_PORT} (${SERVER_SSH_USER})" >&2
-      SSH_METRICS_ARGS+=(
-        --user "${SERVER_METRICS_TARGET_USER}"
-        --key "${ROOT_KEY}"
-        --jump-host "127.0.0.1"
-        --jump-port "${LOCAL_MAINDB_SSH_PORT}"
-        --jump-user "${SERVER_SSH_USER}"
-        --jump-key "${ROOT_KEY}"
-      )
-    elif [[ "${JUMP_HOST_ENABLED}" =~ ^(1|true|yes|on)$ && -n "${JUMP_HOST:-}" && "${JUMP_HOST}" != "${PGHOST}" ]] \
-      && [[ ! "${PGHOST}" =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[0-1])\.|192\.168\.) ]]; then
-      echo "SSH server metrics via jump ${JUMP_HOST}:${JUMP_SSH_PORT} onward to MainDB ${PGHOST}:${SERVER_SSH_PORT} (${MAINDB_JUMP_USERNAME})" >&2
-      SSH_METRICS_ARGS+=(
-        --user "${SERVER_METRICS_TARGET_USER}"
-        --key "${ROOT_KEY}"
-        --jump-host "${JUMP_HOST}"
-        --jump-port "${JUMP_SSH_PORT}"
-        --jump-user "${JUMP_SSH_USER}"
-        --jump-key "${JUMP_KEY:-${ROOT_KEY}}"
-        --jump-password "${JUMP_SSH_PASSWORD}"
-        --via-main-db-host "${PGHOST}"
-        --via-main-db-port "${SERVER_SSH_PORT}"
-        --via-main-db-user "${MAINDB_JUMP_USERNAME}"
-      )
-    else
-      echo "SSH server metrics via MainDB ${PGHOST}:${SERVER_SSH_PORT} (${SERVER_SSH_USER})" >&2
-      SSH_METRICS_ARGS+=(
-        --user "${SERVER_METRICS_TARGET_USER}"
-        --key "${ROOT_KEY}"
-        --jump-host "${PGHOST}"
-        --jump-port "${SERVER_SSH_PORT}"
-        --jump-user "${SERVER_SSH_USER}"
-        --jump-key "${ROOT_KEY}"
-      )
-    fi
-    if [[ -n "${SERVER_METRICS_JUMP_RUN_AS_USER}" ]]; then
-      SSH_METRICS_ARGS+=(--jump-run-as-user "${SERVER_METRICS_JUMP_RUN_AS_USER}")
-    fi
-  else
-    SSH_METRICS_ARGS+=(--user "${SERVER_SSH_USER}" --port "${SERVER_SSH_PORT}" --key "${ROOT_KEY}")
-  fi
+  _portal_ssh_metrics_args_append SSH_METRICS_ARGS log
   if [[ "${SERVER_METRICS_SUDO}" =~ ^(1|true|yes|on)$ ]]; then
     SSH_METRICS_ARGS+=(--sudo)
   fi
