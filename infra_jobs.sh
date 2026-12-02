@@ -128,7 +128,6 @@ fi
 
 if [[ -n "${ROOT_KEY:-}" && -r "${ROOT_KEY}" ]]; then
   if [[ "${SERVER_METRICS_MODE}" == "jump" ]]; then
-    local metrics_ssh_host
     metrics_ssh_host="$(_portal_metrics_ssh_host)"
     if [[ -n "${SERVER_METRICS_JUMP_CONNECT_PORT:-}" ]]; then
       INFRA_ARGS+=(
