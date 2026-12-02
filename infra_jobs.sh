@@ -107,7 +107,7 @@ INFRA_ARGS=(
   --infra-maindb-label "${MAINDB_LABEL}"
   --infra-maindb-host "${PGHOST}"
   --only-connected
-  --ssh-timeout 10
+  --ssh-timeout 25
 )
 
 if [[ -n "${TUNNEL_ERR}" ]]; then
