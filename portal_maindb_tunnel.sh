@@ -2,6 +2,16 @@
 # Shared SSH tunnel to MainDB Postgres (+ local forward for MainDB SSH).
 # Source from portal_jobs.sh / infra_jobs.sh after loading runtime env.
 
+if ! declare -F require_var >/dev/null 2>&1; then
+  require_var() {
+    local name="$1"
+    if [[ -z "${!name:-}" ]]; then
+      echo "Missing required environment variable: ${name}" >&2
+      return 1
+    fi
+  }
+fi
+
 PORTAL_TUNNEL_SOCKET=""
 PORTAL_TUNNEL_TARGET=""
 PORTAL_JUMP_SOCKET=""
@@ -28,13 +38,26 @@ cleanup_portal_maindb_tunnel() {
 }
 
 _portal_choose_free_port() {
-  python - <<'PY'
+  local py=""
+  if [[ -n "${VIRTUAL_ENV:-}" && -x "${VIRTUAL_ENV}/bin/python" ]]; then
+    py="${VIRTUAL_ENV}/bin/python"
+  elif command -v python3 >/dev/null 2>&1; then
+    py="python3"
+  elif command -v python >/dev/null 2>&1; then
+    py="python"
+  fi
+  if [[ -n "${py}" ]]; then
+    "${py}" - <<'PY'
 import socket
 s = socket.socket()
 s.bind(("127.0.0.1", 0))
 print(s.getsockname()[1])
 s.close()
 PY
+    return
+  fi
+  echo "Could not find python/python3 to choose a free local port." >&2
+  return 1
 }
 
 # Jump hop: password (when set), else JUMP_KEY, else ROOT_KEY when the same key is on the jump (Azure/bootstrap).
