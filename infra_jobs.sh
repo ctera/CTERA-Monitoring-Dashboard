@@ -118,7 +118,16 @@ fi
 
 if [[ -n "${ROOT_KEY:-}" && -r "${ROOT_KEY}" ]]; then
   if [[ "${SERVER_METRICS_MODE}" == "jump" ]]; then
-    if [[ "${JUMP_HOST_ENABLED}" =~ ^(1|true|yes|on)$ && "${LOCAL_PGHOST:-}" == "127.0.0.1" && -n "${LOCAL_MAINDB_SSH_PORT:-}" ]]; then
+    if [[ -n "${SERVER_METRICS_JUMP_CONNECT_PORT:-}" ]]; then
+      INFRA_ARGS+=(
+        --user "${SERVER_METRICS_TARGET_USER}"
+        --key "${ROOT_KEY}"
+        --jump-host "${SERVER_METRICS_JUMP_HOST}"
+        --jump-port "${SERVER_METRICS_JUMP_CONNECT_PORT}"
+        --jump-user "${SERVER_METRICS_JUMP_USER}"
+        --jump-key "${ROOT_KEY}"
+      )
+    elif [[ "${LOCAL_PGHOST:-}" == "127.0.0.1" && -n "${LOCAL_MAINDB_SSH_PORT:-}" ]]; then
       INFRA_ARGS+=(
         --user "${SERVER_METRICS_TARGET_USER}"
         --key "${ROOT_KEY}"
