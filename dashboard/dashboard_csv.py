@@ -3056,22 +3056,35 @@ def _exec_ssh_command(client, command, use_sudo=False, sudo_password=""):
 
 
 def _ensure_runtime_keypair(env):
-    existing = str(env.get("ssh_key_path") or "").strip()
-    if existing and os.path.exists(existing):
-        return existing
+    """Dashboard runtime key for authorized_keys — never reuse the uploaded bootstrap private key."""
     base = os.path.join(_bootstrap_key_dir(), f"{_slugify(env.get('name'))}-runtime-ed25519")
-    if not os.path.exists(base):
-        subprocess.run(
-            ["/usr/bin/env", "ssh-keygen", "-t", "ed25519", "-N", "", "-f", base, "-C", f"{_slugify(env.get('name'))}@ctera-monitoring-dashboard"],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+    pub = base + ".pub"
+    if os.path.exists(base) and os.path.exists(pub):
+        return base
+    if os.path.exists(base) and not os.path.exists(pub):
+        with open(pub, "w", encoding="utf-8", newline="\n") as pub_handle:
+            subprocess.run(
+                ["/usr/bin/env", "ssh-keygen", "-y", "-f", base],
+                check=True,
+                stdout=pub_handle,
+                stderr=subprocess.DEVNULL,
+            )
         try:
-            os.chmod(base, 0o600)
-            os.chmod(base + ".pub", 0o644)
+            os.chmod(pub, 0o644)
         except Exception:
             pass
+        return base
+    subprocess.run(
+        ["/usr/bin/env", "ssh-keygen", "-t", "ed25519", "-N", "", "-f", base, "-C", f"{_slugify(env.get('name'))}@ctera-monitoring-dashboard"],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        os.chmod(base, 0o600)
+        os.chmod(pub, 0o644)
+    except Exception:
+        pass
     return base
 
 
