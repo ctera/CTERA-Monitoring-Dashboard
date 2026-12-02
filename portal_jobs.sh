@@ -154,7 +154,6 @@ if [[ -n "${ROOT_KEY:-}" && -r "${ROOT_KEY}" ]]; then
   if [[ "${SERVER_METRICS_MODE}" == "jump" ]]; then
     # portal_maindb_tunnel.sh sets SERVER_METRICS_JUMP_CONNECT_PORT for direct MainDB SSH (no jump hop).
     # Tunneled 127.0.0.1 only when jump is enabled (UAT). Everything else uses PGHOST like pre-11q.
-    local metrics_ssh_host
     metrics_ssh_host="$(_portal_metrics_ssh_host)"
     if [[ -n "${SERVER_METRICS_JUMP_CONNECT_PORT:-}" ]]; then
       echo "SSH server metrics via MainDB ${SERVER_METRICS_JUMP_HOST}:${SERVER_METRICS_JUMP_CONNECT_PORT} (${SERVER_METRICS_JUMP_USER})" >&2
