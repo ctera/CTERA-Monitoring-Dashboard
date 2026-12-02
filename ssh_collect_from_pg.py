@@ -854,6 +854,19 @@ do
     exit 0
   fi
 done
+if [ "$(id -u)" -ne 0 ] && sudo -n true 2>/dev/null; then
+  for candidate in \
+    /usr/local/bin/portal-manage.sh \
+    portal-manage.sh \
+    /usr/bin/portal-manage.sh \
+    /opt/ctera/bin/portal-manage.sh
+  do
+    if sudo -n test -x "$candidate" 2>/dev/null; then
+      sudo -n "$candidate" status 2>&1
+      exit 0
+    fi
+  done
+fi
 echo "__PORTAL_MANAGE_NOT_FOUND__"
 """.strip()
 
