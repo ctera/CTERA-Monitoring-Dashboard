@@ -138,9 +138,18 @@ if [[ -n "${ROOT_KEY:-}" && -r "${ROOT_KEY}" ]]; then
     --snapshots-out "${FEATHERDASH_DB_DIR}/snapshots.csv"
   )
   if [[ "${SERVER_METRICS_MODE}" == "jump" ]]; then
-    # Jump setups only: reuse the Postgres tunnel's MainDB SSH local forward (no second login to JUMP_HOST).
-    # Direct MainDB tunnels set SERVER_METRICS_JUMP_CONNECT_PORT; Paramiko must use PGHOST:PORT (not 127.0.0.1 forward).
-    if [[ "${JUMP_HOST_ENABLED}" =~ ^(1|true|yes|on)$ && "${LOCAL_PGHOST:-}" == "127.0.0.1" && -n "${LOCAL_MAINDB_SSH_PORT:-}" ]]; then
+    # portal_maindb_tunnel.sh sets SERVER_METRICS_JUMP_CONNECT_PORT only for direct MainDB SSH (no jump hop).
+    if [[ -n "${SERVER_METRICS_JUMP_CONNECT_PORT:-}" ]]; then
+      echo "SSH server metrics via MainDB ${SERVER_METRICS_JUMP_HOST}:${SERVER_METRICS_JUMP_CONNECT_PORT} (${SERVER_METRICS_JUMP_USER})" >&2
+      SSH_METRICS_ARGS+=(
+        --user "${SERVER_METRICS_TARGET_USER}"
+        --key "${ROOT_KEY}"
+        --jump-host "${SERVER_METRICS_JUMP_HOST}"
+        --jump-port "${SERVER_METRICS_JUMP_CONNECT_PORT}"
+        --jump-user "${SERVER_METRICS_JUMP_USER}"
+        --jump-key "${ROOT_KEY}"
+      )
+    elif [[ "${LOCAL_PGHOST:-}" == "127.0.0.1" && -n "${LOCAL_MAINDB_SSH_PORT:-}" ]]; then
       echo "SSH server metrics via tunneled MainDB SSH 127.0.0.1:${LOCAL_MAINDB_SSH_PORT} (${SERVER_SSH_USER})" >&2
       SSH_METRICS_ARGS+=(
         --user "${SERVER_METRICS_TARGET_USER}"
