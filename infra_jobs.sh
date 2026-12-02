@@ -97,9 +97,11 @@ if ! setup_portal_maindb_tunnel; then
   echo "${TUNNEL_ERR}" >&2
 fi
 
-INFRA_ARGS=(
-  --pg-host "${LOCAL_PGHOST:-${PGHOST}}"
-  --pg-port "${LOCAL_PGPORT:-${PGPORT}}"
+INFRA_ARGS=()
+if [[ -n "${TUNNEL_ERR}" ]]; then
+  INFRA_ARGS=(
+  --pg-host "${PGHOST}"
+  --pg-port "${PGPORT}"
   --pg-db "${PGDATABASE}"
   --pg-user "${PGUSER}"
   --pg-password "${PGPASSWORD}"
@@ -107,21 +109,22 @@ INFRA_ARGS=(
   --infra-maindb-label "${MAINDB_LABEL}"
   --infra-maindb-host "${PGHOST}"
   --only-connected
-  --ssh-timeout 25
-)
-
-if [[ -n "${TUNNEL_ERR}" ]]; then
-  INFRA_ARGS+=(--tunnel-error "${TUNNEL_ERR}")
+  --tunnel-error "${TUNNEL_ERR}"
+  )
+else
+  _portal_ssh_pg_collect_args_append INFRA_ARGS infra
 fi
 
-if [[ "${SERVER_METRICS_MODE}" == "jump" && -n "${ROOT_KEY:-}" && -r "${ROOT_KEY}" ]]; then
+if [[ -z "${TUNNEL_ERR}" && "${SERVER_METRICS_MODE}" == "jump" && -n "${ROOT_KEY:-}" && -r "${ROOT_KEY}" ]]; then
   if [[ -z "${LOCAL_MAINDB_SSH_PORT:-}" ]]; then
     INFRA_ARGS+=(--tunnel-error "MainDB SSH local forward missing after tunnel setup (check MainDB SSH port ${SERVER_SSH_PORT} and key access).")
   fi
 fi
 
 if [[ -n "${ROOT_KEY:-}" && -r "${ROOT_KEY}" ]]; then
-  _portal_ssh_metrics_args_append INFRA_ARGS
+  if [[ -z "${TUNNEL_ERR}" ]]; then
+    _portal_ssh_metrics_args_append INFRA_ARGS log
+  fi
   if [[ "${SERVER_METRICS_SUDO}" =~ ^(1|true|yes|on)$ ]]; then
     INFRA_ARGS+=(--sudo)
   fi
