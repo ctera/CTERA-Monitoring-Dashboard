@@ -194,7 +194,8 @@ setup_portal_maindb_tunnel() {
       if [[ -n "${jump_identity}" ]]; then
         PROXY_CMD="ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o IdentitiesOnly=yes -i ${jump_identity} -p ${JUMP_SSH_PORT} -W %h:%p ${JUMP_SSH_USER}@${JUMP_HOST}"
       elif [[ -n "${JUMP_SSH_PASSWORD:-}" && -x "$(command -v sshpass)" ]]; then
-        PROXY_CMD="SSHPASS=${JUMP_SSH_PASSWORD@Q} sshpass -e ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p ${JUMP_SSH_PORT} -W %h:%p ${JUMP_SSH_USER}@${JUMP_HOST}"
+        # OpenSSH runs ProxyCommand as: sh -c "exec $ProxyCommand" — leading VAR=value breaks when the password contains "=".
+        PROXY_CMD="sshpass -p ${JUMP_SSH_PASSWORD@Q} ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p ${JUMP_SSH_PORT} -W %h:%p ${JUMP_SSH_USER}@${JUMP_HOST}"
       else
         echo "Jump ProxyCommand needs JUMP_KEY, ROOT_KEY (same key on jump), or JUMP_SSH_PASSWORD+sshpass." >&2
         return 1
