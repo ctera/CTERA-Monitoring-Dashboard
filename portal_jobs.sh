@@ -82,6 +82,15 @@ _portal_metrics_ssh_host() {
   echo "${PGHOST}"
 }
 
+_portal_metrics_ssh_port() {
+  local host="${1:-${PGHOST}}"
+  if [[ "${host}" == "${JUMP_HOST:-}" && -n "${JUMP_SSH_PORT:-}" ]]; then
+    echo "${JUMP_SSH_PORT}"
+  else
+    echo "${SERVER_SSH_PORT}"
+  fi
+}
+
 mkdir -p "${FEATHERDASH_DATA_DIR}" "${FEATHERDASH_DB_DIR}"
 
 source "${SCRIPT_DIR}/venv/bin/activate"
@@ -155,6 +164,7 @@ if [[ -n "${ROOT_KEY:-}" && -r "${ROOT_KEY}" ]]; then
     # portal_maindb_tunnel.sh sets SERVER_METRICS_JUMP_CONNECT_PORT for direct MainDB SSH (no jump hop).
     # Tunneled 127.0.0.1 only when jump is enabled (UAT). Everything else uses PGHOST like pre-11q.
     metrics_ssh_host="$(_portal_metrics_ssh_host)"
+    metrics_ssh_port="$(_portal_metrics_ssh_port "${metrics_ssh_host}")"
     if [[ -n "${SERVER_METRICS_JUMP_CONNECT_PORT:-}" ]]; then
       echo "SSH server metrics via MainDB ${SERVER_METRICS_JUMP_HOST}:${SERVER_METRICS_JUMP_CONNECT_PORT} (${SERVER_METRICS_JUMP_USER})" >&2
       SSH_METRICS_ARGS+=(
@@ -166,12 +176,12 @@ if [[ -n "${ROOT_KEY:-}" && -r "${ROOT_KEY}" ]]; then
         --jump-key "${ROOT_KEY}"
       )
     elif [[ "${metrics_ssh_host}" != "${PGHOST}" ]]; then
-      echo "SSH server metrics via MainDB ${metrics_ssh_host}:${SERVER_SSH_PORT} (${SERVER_SSH_USER})" >&2
+      echo "SSH server metrics via MainDB ${metrics_ssh_host}:${metrics_ssh_port} (${SERVER_SSH_USER})" >&2
       SSH_METRICS_ARGS+=(
         --user "${SERVER_METRICS_TARGET_USER}"
         --key "${ROOT_KEY}"
         --jump-host "${metrics_ssh_host}"
-        --jump-port "${SERVER_SSH_PORT}"
+        --jump-port "${metrics_ssh_port}"
         --jump-user "${SERVER_SSH_USER}"
         --jump-key "${ROOT_KEY}"
       )
