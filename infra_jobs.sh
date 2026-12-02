@@ -127,16 +127,7 @@ if [[ -n "${ROOT_KEY:-}" && -r "${ROOT_KEY}" ]]; then
         --jump-user "${SERVER_METRICS_JUMP_USER}"
         --jump-key "${ROOT_KEY}"
       )
-    elif [[ ! "${JUMP_HOST_ENABLED}" =~ ^(1|true|yes|on)$ ]]; then
-      INFRA_ARGS+=(
-        --user "${SERVER_METRICS_TARGET_USER}"
-        --key "${ROOT_KEY}"
-        --jump-host "${PGHOST}"
-        --jump-port "${SERVER_SSH_PORT}"
-        --jump-user "${SERVER_SSH_USER}"
-        --jump-key "${ROOT_KEY}"
-      )
-    elif [[ "${LOCAL_PGHOST:-}" == "127.0.0.1" && -n "${LOCAL_MAINDB_SSH_PORT:-}" ]]; then
+    elif [[ "${JUMP_HOST_ENABLED}" =~ ^(1|true|yes|on)$ && "${LOCAL_PGHOST:-}" == "127.0.0.1" && -n "${LOCAL_MAINDB_SSH_PORT:-}" ]]; then
       INFRA_ARGS+=(
         --user "${SERVER_METRICS_TARGET_USER}"
         --key "${ROOT_KEY}"
@@ -162,11 +153,10 @@ if [[ -n "${ROOT_KEY:-}" && -r "${ROOT_KEY}" ]]; then
       INFRA_ARGS+=(
         --user "${SERVER_METRICS_TARGET_USER}"
         --key "${ROOT_KEY}"
-        --jump-host "${SERVER_METRICS_JUMP_HOST}"
-        --jump-port "${SERVER_METRICS_JUMP_CONNECT_PORT:-${LOCAL_MAINDB_SSH_PORT:-22}}"
-        --jump-user "${SERVER_METRICS_JUMP_USER}"
-        --jump-key "${JUMP_KEY:-${ROOT_KEY}}"
-        --jump-password "${JUMP_SSH_PASSWORD:-}"
+        --jump-host "${PGHOST}"
+        --jump-port "${SERVER_SSH_PORT}"
+        --jump-user "${SERVER_SSH_USER}"
+        --jump-key "${ROOT_KEY}"
       )
     fi
     if [[ -n "${SERVER_METRICS_JUMP_RUN_AS_USER}" ]]; then
