@@ -71,6 +71,15 @@ _portal_metrics_ssh_host() {
   echo "${PGHOST}"
 }
 
+_portal_metrics_ssh_port() {
+  local host="${1:-${PGHOST}}"
+  if [[ "${host}" == "${JUMP_HOST:-}" && -n "${JUMP_SSH_PORT:-}" ]]; then
+    echo "${JUMP_SSH_PORT}"
+  else
+    echo "${SERVER_SSH_PORT}"
+  fi
+}
+
 mkdir -p "${FEATHERDASH_DATA_DIR}"
 
 source "${SCRIPT_DIR}/venv/bin/activate"
@@ -129,6 +138,7 @@ fi
 if [[ -n "${ROOT_KEY:-}" && -r "${ROOT_KEY}" ]]; then
   if [[ "${SERVER_METRICS_MODE}" == "jump" ]]; then
     metrics_ssh_host="$(_portal_metrics_ssh_host)"
+    metrics_ssh_port="$(_portal_metrics_ssh_port "${metrics_ssh_host}")"
     if [[ -n "${SERVER_METRICS_JUMP_CONNECT_PORT:-}" ]]; then
       INFRA_ARGS+=(
         --user "${SERVER_METRICS_TARGET_USER}"
@@ -143,7 +153,7 @@ if [[ -n "${ROOT_KEY:-}" && -r "${ROOT_KEY}" ]]; then
         --user "${SERVER_METRICS_TARGET_USER}"
         --key "${ROOT_KEY}"
         --jump-host "${metrics_ssh_host}"
-        --jump-port "${SERVER_SSH_PORT}"
+        --jump-port "${metrics_ssh_port}"
         --jump-user "${SERVER_SSH_USER}"
         --jump-key "${ROOT_KEY}"
       )
