@@ -119,18 +119,29 @@ fi
 if [[ -n "${ROOT_KEY:-}" && -r "${ROOT_KEY}" ]]; then
   if [[ "${SERVER_METRICS_MODE}" == "jump" ]]; then
     if [[ "${JUMP_HOST_ENABLED}" =~ ^(1|true|yes|on)$ && "${MAINDB_VIA_JUMP_PRECONFIGURED}" =~ ^(1|true|yes|on)$ ]]; then
-      INFRA_ARGS+=(
-        --user "${SERVER_METRICS_TARGET_USER}"
-        --key "${ROOT_KEY}"
-        --jump-host "${JUMP_HOST}"
-        --jump-port "${JUMP_SSH_PORT}"
-        --jump-user "${JUMP_SSH_USER}"
-        --jump-key "${JUMP_KEY:-}"
-        --jump-password "${JUMP_SSH_PASSWORD:-}"
-        --via-main-db-host "${PGHOST}"
-        --via-main-db-port "${SERVER_SSH_PORT}"
-        --via-main-db-user "${MAINDB_JUMP_USERNAME}"
-      )
+      if [[ -n "${LOCAL_MAINDB_SSH_PORT:-}" ]]; then
+        INFRA_ARGS+=(
+          --user "${SERVER_METRICS_TARGET_USER}"
+          --key "${ROOT_KEY}"
+          --jump-host "127.0.0.1"
+          --jump-port "${LOCAL_MAINDB_SSH_PORT}"
+          --jump-user "${MAINDB_JUMP_USERNAME:-${SERVER_SSH_USER}}"
+          --jump-key "${ROOT_KEY}"
+        )
+      else
+        INFRA_ARGS+=(
+          --user "${SERVER_METRICS_TARGET_USER}"
+          --key "${ROOT_KEY}"
+          --jump-host "${JUMP_HOST}"
+          --jump-port "${JUMP_SSH_PORT}"
+          --jump-user "${JUMP_SSH_USER}"
+          --jump-key "${JUMP_KEY:-}"
+          --jump-password "${JUMP_SSH_PASSWORD:-}"
+          --via-main-db-host "${PGHOST}"
+          --via-main-db-port "${SERVER_SSH_PORT}"
+          --via-main-db-user "${MAINDB_JUMP_USERNAME}"
+        )
+      fi
     else
       INFRA_ARGS+=(
         --user "${SERVER_METRICS_TARGET_USER}"
