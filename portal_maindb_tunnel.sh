@@ -286,6 +286,12 @@ setup_portal_maindb_tunnel() {
   if [[ -n "${SERVER_METRICS_JUMP_CONNECT_PORT:-}" ]]; then
     export SERVER_METRICS_JUMP_CONNECT_PORT
   fi
+  if [[ -n "${PORTAL_TUNNEL_SOCKET:-}" ]]; then
+    export PORTAL_TUNNEL_SOCKET
+  fi
+  if [[ -n "${PORTAL_TUNNEL_TARGET:-}" ]]; then
+    export PORTAL_TUNNEL_TARGET
+  fi
   if [[ -n "${PORTAL_TUNNEL_PRECONFIGURED:-}" ]]; then
     export PORTAL_TUNNEL_PRECONFIGURED
   fi

@@ -17,6 +17,7 @@ import hashlib
 import os
 import shlex
 import socket
+import subprocess
 import time
 import json
 import re
@@ -93,7 +94,90 @@ def load_pkey(path, passphrase=None):
 # SSH exec / parsers
 # ---------------------------
 
-def ssh_exec_text(client: paramiko.SSHClient, cmd: str, timeout: int = 10) -> str:
+class ControlMasterSSHClient:
+    """Run commands on the MainDB SSH ControlMaster (portal_maindb_tunnel.sh), not via Paramiko to -L port."""
+
+    def __init__(self, socket_path: str, target: str):
+        self.socket_path = str(socket_path or "").strip()
+        self.target = str(target or "").strip()
+
+    def run(self, cmd: str, timeout: int = 10) -> str:
+        if not self.socket_path or not self.target:
+            raise ValueError("ControlMaster SSH socket/target missing")
+        if not os.path.exists(self.socket_path):
+            raise FileNotFoundError(f"ControlMaster socket missing: {self.socket_path}")
+        connect_timeout = max(5, min(int(timeout), 60))
+        proc = subprocess.run(
+            [
+                "ssh",
+                "-S",
+                self.socket_path,
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "LogLevel=ERROR",
+                "-o",
+                "StrictHostKeyChecking=no",
+                "-o",
+                "UserKnownHostsFile=/dev/null",
+                "-o",
+                f"ConnectTimeout={connect_timeout}",
+                self.target,
+                "bash",
+                "-lc",
+                cmd,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=max(connect_timeout + 10, int(timeout) + 5),
+        )
+        out = (proc.stdout or "").strip()
+        err = (proc.stderr or "").strip()
+        if proc.returncode != 0:
+            detail = err or out or f"exit status {proc.returncode}"
+            raise RuntimeError(detail)
+        return proc.stdout or ""
+
+    def close(self):
+        pass
+
+
+def _truthy_env(name: str) -> bool:
+    return str(os.environ.get(name) or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def connect_jump_ssh(args):
+    """Open jump session: ControlMaster when tunneled MainDB, else Paramiko."""
+    jump_password = getattr(args, "jump_password", None) or None
+    jump_pkey = load_pkey(args.jump_key, args.jump_passphrase) if args.jump_key else None
+    if jump_password:
+        jump_pkey = None
+    elif jump_pkey:
+        jump_password = None
+
+    jump_host = str(args.jump_host or "").strip()
+    if jump_host in {"127.0.0.1", "localhost", "::1"}:
+        jump_password = None
+        sock = (os.environ.get("PORTAL_TUNNEL_SOCKET") or "").strip()
+        target = (os.environ.get("PORTAL_TUNNEL_TARGET") or "").strip()
+        if sock and target and os.path.exists(sock) and not _truthy_env("PORTAL_TUNNEL_PRECONFIGURED"):
+            return ControlMasterSSHClient(sock, target)
+
+    if not args.jump_host:
+        return None
+    return connect_ssh(
+        args.jump_host,
+        args.jump_user or args.user,
+        port=args.jump_port,
+        pkey=jump_pkey,
+        password=jump_password,
+        timeout=args.ssh_timeout,
+    )
+
+
+def ssh_exec_text(client, cmd: str, timeout: int = 10) -> str:
+    if isinstance(client, ControlMasterSSHClient):
+        return client.run(cmd, timeout=timeout)
     stdin, stdout, stderr = client.exec_command(cmd, timeout=timeout)
     channel = stdout.channel
     channel.settimeout(1.0)
@@ -972,23 +1056,7 @@ def collect_infrastructure_probes(args):
         conn.close()
 
         pkey = load_pkey(args.key, args.passphrase) if args.key else None
-        jump_pkey = load_pkey(args.jump_key, args.jump_passphrase) if args.jump_key else None
-        jump_password = getattr(args, "jump_password", None) or None
-        if jump_password:
-            jump_pkey = None
-        elif jump_pkey:
-            jump_password = None
-        if args.jump_host:
-            if str(args.jump_host).strip() in {"127.0.0.1", "localhost", "::1"}:
-                jump_password = None
-            jump_client = connect_ssh(
-                args.jump_host,
-                args.jump_user or args.user,
-                port=args.jump_port,
-                pkey=jump_pkey,
-                password=jump_password,
-                timeout=args.ssh_timeout,
-            )
+        jump_client = connect_jump_ssh(args)
 
         ts = _infra_utc_now()
         rows = []
@@ -1363,24 +1431,7 @@ def main():
 
     # Prepare SSH auth
     pkey = load_pkey(args.key, args.passphrase) if args.key else None
-    jump_client = None
-    jump_pkey = load_pkey(args.jump_key, args.jump_passphrase) if args.jump_key else None
-    jump_password = getattr(args, "jump_password", None) or None
-    if jump_password:
-        jump_pkey = None
-    elif jump_pkey:
-        jump_password = None
-    if args.jump_host:
-        if str(args.jump_host).strip() in {"127.0.0.1", "localhost", "::1"}:
-            jump_password = None
-        jump_client = connect_ssh(
-            args.jump_host,
-            args.jump_user or args.user,
-            port=args.jump_port,
-            pkey=jump_pkey,
-            password=jump_password,
-            timeout=args.ssh_timeout
-        )
+    jump_client = connect_jump_ssh(args)
 
     def gather_cluster_rows(meta, exec_fn):
         local_nomad = []
