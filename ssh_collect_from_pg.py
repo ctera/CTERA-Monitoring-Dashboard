@@ -123,8 +123,6 @@ class ControlMasterSSHClient:
                 "-o",
                 f"ConnectTimeout={connect_timeout}",
                 self.target,
-                "sh",
-                "-c",
                 cmd,
             ],
             capture_output=True,
@@ -1280,10 +1278,8 @@ def connect_ssh(host, user, port=22, pkey=None, password=None, timeout=10):
 
 
 def as_root_command(cmd, use_sudo=False):
-    quoted = shlex.quote(cmd)
-    if use_sudo:
-        return f'if [ "$(id -u)" -eq 0 ]; then bash -lc {quoted}; else sudo -n bash -lc {quoted}; fi'
-    return f"bash -lc {quoted}"
+    """Remote command wrapper (non-login; safe on CTERA portal nodes)."""
+    return as_remote_command(cmd, use_sudo=use_sudo)
 
 
 def as_remote_command(cmd, use_sudo=False):
@@ -1295,6 +1291,15 @@ def as_remote_command(cmd, use_sudo=False):
     return inner
 
 
+def _hop_target_sudo(use_sudo, *, jump_run_as_user=None, target_user=None):
+    if not use_sudo:
+        return False
+  # App-node metrics: already SSH as ctera; sudo -n on the node often fails and breaks collects.
+    if jump_run_as_user and target_user and str(jump_run_as_user).strip() == str(target_user).strip():
+        return False
+    return True
+
+
 def _jump_run_as_on_jump_host(jump_run_as_user, via_main_db_host):
     # jump_run_as_user (usually ctera) applies on the jump SSH session. Bastion hops already
     # authenticate as the jump user and ssh onward as via_main_db_user; ctera is on MainDB/nodes.
@@ -1304,7 +1309,12 @@ def _jump_run_as_on_jump_host(jump_run_as_user, via_main_db_host):
 
 
 def jump_exec_text(jump_client, host, target_user, cmd, *, target_sudo=False, jump_run_as_user=None, timeout=20):
-    inner = as_remote_command(cmd, use_sudo=target_sudo)
+    inner = as_remote_command(
+        cmd,
+        use_sudo=_hop_target_sudo(
+            target_sudo, jump_run_as_user=jump_run_as_user, target_user=target_user
+        ),
+    )
     ssh_parts = [
         "ssh",
         "-o", "BatchMode=yes",
