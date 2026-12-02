@@ -3433,7 +3433,7 @@ def _write_runtime_env_file(env):
         f"JUMP_HOST={_env_quote_line(jump_host)}",
         f"JUMP_SSH_PORT={_env_quote_line(jump_ssh_port)}",
         f"JUMP_SSH_USER={_env_quote_line(jump_user)}",
-        f"JUMP_SSH_PASSWORD={_env_quote_line(jump_password if jump_mode in {'root_password', 'user_password'} else '')}",
+        f"JUMP_SSH_PASSWORD={_env_quote_line(jump_password if jump_enabled and jump_password else '')}",
         f"MAINDB_VIA_JUMP_PRECONFIGURED={_env_quote_line('true' if env.get('main_db_via_jump_preconfigured') else 'false')}",
         f"MAINDB_JUMP_USERNAME={_env_quote_line(env.get('main_db_jump_username') or ssh_user)}",
         "SERVER_METRICS_MODE='jump'",
