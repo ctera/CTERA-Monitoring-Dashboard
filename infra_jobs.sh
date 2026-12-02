@@ -157,8 +157,8 @@ if [[ -n "${ROOT_KEY:-}" && -r "${ROOT_KEY}" ]]; then
         --jump-user "${SERVER_SSH_USER}"
         --jump-key "${ROOT_KEY}"
       )
-    elif [[ "${JUMP_HOST_ENABLED}" =~ ^(1|true|yes|on)$ && -n "${JUMP_HOST:-}" && "${JUMP_HOST}" != "${PGHOST}" \
-      && ! [[ "${PGHOST}" =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[0-1])\.|192\.168\.) ]]; then
+    elif [[ "${JUMP_HOST_ENABLED}" =~ ^(1|true|yes|on)$ && -n "${JUMP_HOST:-}" && "${JUMP_HOST}" != "${PGHOST}" ]] \
+      && [[ ! "${PGHOST}" =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[0-1])\.|192\.168\.) ]]; then
       INFRA_ARGS+=(
         --user "${SERVER_METRICS_TARGET_USER}"
         --key "${ROOT_KEY}"
