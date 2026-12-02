@@ -127,20 +127,8 @@ python pg_healthcheck.py --host "${LOCAL_PGHOST}" --port "${LOCAL_PGPORT}" --dbn
 
 if [[ -n "${ROOT_KEY:-}" && -r "${ROOT_KEY}" ]]; then
   rm -f "${FEATHERDASH_DATA_DIR}/server_metrics.csv"
-  SSH_METRICS_ARGS=(
-    --pg-host "${LOCAL_PGHOST}"
-    --pg-port "${LOCAL_PGPORT}"
-    --pg-db "${PGDATABASE}"
-    --pg-user "${PGUSER}"
-    --pg-password "${PGPASSWORD}"
-    --pg-sslmode "${PG_SSLMODE}"
-    --out "${FEATHERDASH_DATA_DIR}/server_metrics.csv"
-    --nomad-out "${FEATHERDASH_DATA_DIR}/nomad_nodes.csv"
-    --consul-out "${FEATHERDASH_DATA_DIR}/consul_members.csv"
-    --docker-out "${FEATHERDASH_DATA_DIR}/docker_containers.csv"
-    --replication-out "${FEATHERDASH_DB_DIR}/replication_status.csv"
-    --snapshots-out "${FEATHERDASH_DB_DIR}/snapshots.csv"
-  )
+  SSH_METRICS_ARGS=()
+  _portal_ssh_pg_collect_args_append SSH_METRICS_ARGS metrics
   _portal_ssh_metrics_args_append SSH_METRICS_ARGS log
   if [[ "${SERVER_METRICS_SUDO}" =~ ^(1|true|yes|on)$ ]]; then
     SSH_METRICS_ARGS+=(--sudo)

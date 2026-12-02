@@ -847,20 +847,6 @@ def _portal_manage_database_running(status_text):
     return False
 
 
-def _portal_manage_database_explicitly_down(status_text):
-    for line in str(status_text or "").splitlines():
-        lower = line.lower()
-        if not (
-            re.search(r"\b(postgres|postgresql)\b", lower)
-            or "database service" in lower
-            or re.search(r"\bdatabase\b", lower)
-        ):
-            continue
-        if re.search(r"\b(stopped|failed|inactive|dead|not running)\b", lower):
-            return True
-    return False
-
-
 def assess_portal_manage_for_server(roles_text, status_text, main_db=False, *, catalog_postgres_ok=False):
     body = str(status_text or "")
     roles = parse_server_roles_list(roles_text)
@@ -993,6 +979,8 @@ def collect_infrastructure_probes(args):
         elif jump_pkey:
             jump_password = None
         if args.jump_host:
+            if str(args.jump_host).strip() in {"127.0.0.1", "localhost", "::1"}:
+                jump_password = None
             jump_client = connect_ssh(
                 args.jump_host,
                 args.jump_user or args.user,
