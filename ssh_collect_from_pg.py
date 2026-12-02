@@ -891,6 +891,7 @@ def build_server_exec_fn(jump_client, args, server):
     host = server.get("default_ipaddr") or server.get("public_ipaddr")
     if not host:
         return None
+    jump_run_as = _jump_run_as_on_jump_host(args.jump_run_as_user, args.via_main_db_host)
 
     if jump_client and args.via_main_db_host and not server.get("main_db"):
         return lambda cmd, h=host: target_exec_text_via_main_db(
@@ -901,7 +902,7 @@ def build_server_exec_fn(jump_client, args, server):
             args.user,
             cmd,
             target_sudo=args.sudo,
-            jump_run_as_user=args.jump_run_as_user,
+            jump_run_as_user=jump_run_as,
             timeout=args.ssh_timeout,
             main_db_port=args.via_main_db_port,
         )
@@ -912,7 +913,7 @@ def build_server_exec_fn(jump_client, args, server):
             args.via_main_db_user or args.user,
             cmd,
             target_sudo=args.sudo,
-            jump_run_as_user=args.jump_run_as_user,
+            jump_run_as_user=jump_run_as,
             timeout=args.ssh_timeout,
             main_db_port=args.via_main_db_port,
         )
@@ -923,7 +924,7 @@ def build_server_exec_fn(jump_client, args, server):
             args.user,
             cmd,
             target_sudo=args.sudo,
-            jump_run_as_user=args.jump_run_as_user,
+            jump_run_as_user=jump_run_as,
             timeout=args.ssh_timeout,
         )
     if jump_client and server.get("main_db"):
@@ -1202,6 +1203,14 @@ def as_root_command(cmd, use_sudo=False):
     return f"bash -lc {quoted}"
 
 
+def _jump_run_as_on_jump_host(jump_run_as_user, via_main_db_host):
+    # jump_run_as_user (usually ctera) applies on the jump SSH session. Bastion hops already
+    # authenticate as the jump user and ssh onward as via_main_db_user; ctera is on MainDB/nodes.
+    if via_main_db_host:
+        return None
+    return jump_run_as_user
+
+
 def jump_exec_text(jump_client, host, target_user, cmd, *, target_sudo=False, jump_run_as_user=None, timeout=20):
     inner = as_root_command(cmd, use_sudo=target_sudo)
     ssh_parts = [
@@ -1463,6 +1472,7 @@ def main():
         try:
             print(f"Collecting server metrics for {meta['Name'] or meta['Host']} ({meta['Host']})", flush=True)
             exec_fn = None
+            jump_run_as = _jump_run_as_on_jump_host(args.jump_run_as_user, args.via_main_db_host)
             if jump_client and args.via_main_db_host and not s.get("main_db"):
                 exec_fn = lambda cmd, h=host: target_exec_text_via_main_db(
                     jump_client,
@@ -1472,7 +1482,7 @@ def main():
                     args.user,
                     cmd,
                     target_sudo=args.sudo,
-                    jump_run_as_user=args.jump_run_as_user,
+                    jump_run_as_user=jump_run_as,
                     timeout=args.ssh_timeout,
                     main_db_port=args.via_main_db_port,
                 )
@@ -1484,7 +1494,7 @@ def main():
                     args.via_main_db_user or args.user,
                     cmd,
                     target_sudo=args.sudo,
-                    jump_run_as_user=args.jump_run_as_user,
+                    jump_run_as_user=jump_run_as,
                     timeout=args.ssh_timeout,
                     main_db_port=args.via_main_db_port,
                 )
@@ -1493,7 +1503,7 @@ def main():
                 exec_fn = lambda cmd, h=host: jump_exec_text(
                     jump_client, h, args.user, cmd,
                     target_sudo=args.sudo,
-                    jump_run_as_user=args.jump_run_as_user,
+                    jump_run_as_user=jump_run_as,
                     timeout=args.ssh_timeout
                 )
                 m = gather_metrics(None, exec_text=exec_fn)
