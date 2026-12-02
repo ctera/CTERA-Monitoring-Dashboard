@@ -1286,6 +1286,15 @@ def as_root_command(cmd, use_sudo=False):
     return f"bash -lc {quoted}"
 
 
+def as_remote_command(cmd, use_sudo=False):
+    """Non-login shell on hop targets (avoids /etc/profile.d/ctera.sh on portal nodes)."""
+    quoted = shlex.quote(cmd)
+    inner = f"bash --noprofile --norc -c {quoted}"
+    if use_sudo:
+        return f'if [ "$(id -u)" -eq 0 ]; then {inner}; else sudo -n {inner}; fi'
+    return inner
+
+
 def _jump_run_as_on_jump_host(jump_run_as_user, via_main_db_host):
     # jump_run_as_user (usually ctera) applies on the jump SSH session. Bastion hops already
     # authenticate as the jump user and ssh onward as via_main_db_user; ctera is on MainDB/nodes.
@@ -1295,7 +1304,7 @@ def _jump_run_as_on_jump_host(jump_run_as_user, via_main_db_host):
 
 
 def jump_exec_text(jump_client, host, target_user, cmd, *, target_sudo=False, jump_run_as_user=None, timeout=20):
-    inner = as_root_command(cmd, use_sudo=target_sudo)
+    inner = as_remote_command(cmd, use_sudo=target_sudo)
     ssh_parts = [
         "ssh",
         "-o", "BatchMode=yes",
@@ -1332,7 +1341,7 @@ def main_db_exec_text_via_jump(jump_client, main_db_host, main_db_user, cmd, *, 
 
 
 def target_exec_text_via_main_db(jump_client, main_db_host, main_db_user, target_host, target_user, cmd, *, target_sudo=False, jump_run_as_user=None, timeout=20, main_db_port=22):
-    target_inner = as_root_command(cmd, use_sudo=target_sudo)
+    target_inner = as_remote_command(cmd, use_sudo=target_sudo)
     target_ssh_parts = [
         "ssh",
         "-o", "BatchMode=yes",
