@@ -61,6 +61,16 @@ require_var() {
 require_var PGHOST
 require_var PGPASSWORD
 
+_portal_metrics_ssh_host() {
+  if [[ "${JUMP_HOST_ENABLED}" =~ ^(1|true|yes|on)$ && -n "${JUMP_HOST:-}" && "${JUMP_HOST}" != "${PGHOST}" ]]; then
+    if [[ "${PGHOST}" =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[0-1])\.|192\.168\.) ]]; then
+      echo "${JUMP_HOST}"
+      return 0
+    fi
+  fi
+  echo "${PGHOST}"
+}
+
 mkdir -p "${FEATHERDASH_DATA_DIR}"
 
 source "${SCRIPT_DIR}/venv/bin/activate"
@@ -118,6 +128,8 @@ fi
 
 if [[ -n "${ROOT_KEY:-}" && -r "${ROOT_KEY}" ]]; then
   if [[ "${SERVER_METRICS_MODE}" == "jump" ]]; then
+    local metrics_ssh_host
+    metrics_ssh_host="$(_portal_metrics_ssh_host)"
     if [[ -n "${SERVER_METRICS_JUMP_CONNECT_PORT:-}" ]]; then
       INFRA_ARGS+=(
         --user "${SERVER_METRICS_TARGET_USER}"
@@ -125,6 +137,15 @@ if [[ -n "${ROOT_KEY:-}" && -r "${ROOT_KEY}" ]]; then
         --jump-host "${SERVER_METRICS_JUMP_HOST}"
         --jump-port "${SERVER_METRICS_JUMP_CONNECT_PORT}"
         --jump-user "${SERVER_METRICS_JUMP_USER}"
+        --jump-key "${ROOT_KEY}"
+      )
+    elif [[ "${metrics_ssh_host}" != "${PGHOST}" ]]; then
+      INFRA_ARGS+=(
+        --user "${SERVER_METRICS_TARGET_USER}"
+        --key "${ROOT_KEY}"
+        --jump-host "${metrics_ssh_host}"
+        --jump-port "${SERVER_SSH_PORT}"
+        --jump-user "${SERVER_SSH_USER}"
         --jump-key "${ROOT_KEY}"
       )
     elif [[ "${JUMP_HOST_ENABLED}" =~ ^(1|true|yes|on)$ && "${LOCAL_PGHOST:-}" == "127.0.0.1" && -n "${LOCAL_MAINDB_SSH_PORT:-}" ]]; then
