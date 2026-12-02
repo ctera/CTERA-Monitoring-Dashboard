@@ -1994,12 +1994,20 @@ def _apply_jar_session_to_sdk(sess, jar):
     jsession = cookies.get("JSESSIONID")
     if not jsession:
         raise RuntimeError("No JSESSIONID after local form login")
+    sess.default.cookie_jar.update_cookies(cookies, sess.default.baseurl)
     # Prefer SDK helper when present; it also starts the session object.
     if hasattr(sess, "set_session_id"):
         sess.set_session_id(jsession)
-    else:
-        sess.default.cookie_jar.update_cookies(cookies, sess.default.baseurl)
+        logging.info("Authenticated via j_security_check (set_session_id).")
+        return
+    try:
         sess.session().start_session(sess)
+    except (AttributeError, TypeError) as exc:
+        # Some SDK builds fail here with "'NoneType' object has no attribute 'role'" even when
+        # JSESSIONID is valid after j_security_check; cookie session is enough for API calls.
+        if "role" not in str(exc).lower():
+            raise
+        logging.info("SDK start_session skipped (%s); continuing with JSESSIONID cookies.", exc)
     logging.info("Authenticated via j_security_check (JSESSIONID applied to SDK).")
 
 
