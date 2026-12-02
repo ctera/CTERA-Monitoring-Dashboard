@@ -1337,12 +1337,15 @@ def main():
     jump_client = None
     jump_pkey = load_pkey(args.jump_key, args.jump_passphrase) if args.jump_key else None
     if args.jump_host:
+        jump_password = None if jump_pkey else (getattr(args, "jump_password", None) or None)
+        if str(args.jump_host).strip() in {"127.0.0.1", "localhost", "::1"}:
+            jump_password = None
         jump_client = connect_ssh(
             args.jump_host,
             args.jump_user or args.user,
             port=args.jump_port,
             pkey=jump_pkey,
-            password=(None if jump_pkey else (getattr(args, "jump_password", None) or None)),
+            password=jump_password,
             timeout=args.ssh_timeout
         )
 
