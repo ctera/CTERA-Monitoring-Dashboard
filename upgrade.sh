@@ -594,21 +594,22 @@ ensure_scheduler_packages() {
   local missing=0
   command -v sqlite3 >/dev/null 2>&1 || missing=1
   command -v nginx >/dev/null 2>&1 || missing=1
+  command -v sshpass >/dev/null 2>&1 || missing=1
   if [[ "${missing}" -eq 0 ]]; then
     return 0
   fi
 
   detect_platform_tools
-  section "Installing scheduler dependencies"
+  section "Installing scheduler / SSH tunnel dependencies"
   case "${PKG_MGR}" in
     apt)
-      if ! install_os_packages sqlite3 nginx; then
-        echo "Failed to install required OS packages (sqlite3/nginx)." >&2
+      if ! install_os_packages sqlite3 nginx sshpass; then
+        echo "Failed to install required OS packages (sqlite3/nginx/sshpass)." >&2
         exit 1
       fi
       ;;
     dnf|yum)
-      if ! install_os_packages sqlite nginx; then
+      if ! install_os_packages sqlite nginx sshpass; then
         print_rhel_repo_help
         exit 1
       fi
