@@ -17,6 +17,7 @@ PORTAL_TUNNEL_TARGET=""
 PORTAL_JUMP_SOCKET=""
 PORTAL_JUMP_TARGET=""
 PORTAL_REMOTE_TUNNEL_PID=""
+PORTAL_TUNNEL_PRECONFIGURED=""
 LOCAL_PGHOST="${PGHOST:-}"
 LOCAL_PGPORT="${PGPORT:-5432}"
 LOCAL_MAINDB_SSH_PORT=""
@@ -184,6 +185,7 @@ setup_portal_maindb_tunnel() {
         -L "127.0.0.1:${LOCAL_PGPORT}:127.0.0.1:${REMOTE_PGPORT}" \
         -L "127.0.0.1:${LOCAL_MAINDB_SSH_PORT}:127.0.0.1:${REMOTE_MAINDB_SSH_PORT}" \
         "${PORTAL_TUNNEL_TARGET}" || return 1
+      PORTAL_TUNNEL_PRECONFIGURED="true"
     else
       PORTAL_TUNNEL_SOCKET="/tmp/ctera-monitoring-dashboard-${RANDOM}-${RANDOM}.sock"
       PORTAL_TUNNEL_TARGET="${SERVER_SSH_USER}@${PGHOST}"
@@ -254,6 +256,9 @@ setup_portal_maindb_tunnel() {
   export SERVER_METRICS_JUMP_USER
   if [[ -n "${SERVER_METRICS_JUMP_CONNECT_PORT:-}" ]]; then
     export SERVER_METRICS_JUMP_CONNECT_PORT
+  fi
+  if [[ -n "${PORTAL_TUNNEL_PRECONFIGURED:-}" ]]; then
+    export PORTAL_TUNNEL_PRECONFIGURED
   fi
   return 0
 }

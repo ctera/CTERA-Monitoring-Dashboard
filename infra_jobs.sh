@@ -80,6 +80,24 @@ _portal_metrics_ssh_port() {
   fi
 }
 
+_portal_metrics_via_jump_hop() {
+  [[ "${JUMP_HOST_ENABLED}" =~ ^(1|true|yes|on)$ ]] || return 1
+  [[ -n "${JUMP_HOST:-}" && "${JUMP_HOST}" != "${PGHOST}" ]] || return 1
+  if [[ "${PGHOST}" =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[0-1])\.|192\.168\.) ]]; then
+    return 1
+  fi
+  if [[ "${MAINDB_VIA_JUMP_PRECONFIGURED}" =~ ^(1|true|yes|on)$ ]]; then
+    return 0
+  fi
+  if [[ "${PORTAL_TUNNEL_PRECONFIGURED:-}" =~ ^(1|true|yes|on)$ ]]; then
+    return 0
+  fi
+  if [[ -n "${JUMP_SSH_PASSWORD:-}" ]]; then
+    return 0
+  fi
+  return 1
+}
+
 mkdir -p "${FEATHERDASH_DATA_DIR}"
 
 source "${SCRIPT_DIR}/venv/bin/activate"
@@ -157,7 +175,7 @@ if [[ -n "${ROOT_KEY:-}" && -r "${ROOT_KEY}" ]]; then
         --jump-user "${SERVER_SSH_USER}"
         --jump-key "${ROOT_KEY}"
       )
-    elif [[ "${JUMP_HOST_ENABLED}" =~ ^(1|true|yes|on)$ && "${MAINDB_VIA_JUMP_PRECONFIGURED}" =~ ^(1|true|yes|on)$ ]]; then
+    elif _portal_metrics_via_jump_hop; then
       INFRA_ARGS+=(
         --user "${SERVER_METRICS_TARGET_USER}"
         --key "${ROOT_KEY}"
