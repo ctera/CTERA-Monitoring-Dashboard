@@ -1,4 +1,4 @@
-"""Kevin-style executive summaries built only from dashboard CSVs and alert state."""
+"""Executive portal summaries built from dashboard CSVs and alert state."""
 
 import html
 import re

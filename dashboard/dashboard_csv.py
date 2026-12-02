@@ -8048,7 +8048,7 @@ async function runAISummary(){
         <div class="hero-title">
           <div>
             <h2>Executive Summary</h2>
-            <div class="hero-sub">Kevin-style status bullets generated from dashboard data only — one block per {% if executive_summary.portal_count == 1 %}selected portal{% else %}enabled portal ({{ executive_summary.portal_count }}){% endif %}. Copy the plain text to paste into email or Teams.</div>
+            <div class="hero-sub">Roll-up status from the latest collector data — {% if executive_summary.portal_count == 1 %}the selected environment{% else %}each enabled environment ({{ executive_summary.portal_count }}){% endif %}. Items we do not collect are called out in the text. Use Copy plain text to share by email or Teams.</div>
           </div>
           <div class="ops-actions">
             <button type="button" class="ops-btn primary" onclick="copyExecutiveSummaryPlain()">Copy plain text</button>
