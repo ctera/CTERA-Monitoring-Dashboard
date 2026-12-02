@@ -82,11 +82,19 @@ _portal_jump_ssh() {
   return 1
 }
 
+# Remote end of MainDB SSH -L forwards (from the MainDB-side SSH session). Many cloud VMs do not
+# listen on loopback for sshd; PGHOST:SERVER_SSH_PORT still reaches the same host.
+_portal_maindb_ssh_loopback_target() {
+  echo "${PGHOST}"
+}
+
 setup_portal_maindb_tunnel() {
   LOCAL_PGHOST="${PGHOST}"
   LOCAL_PGPORT="${PGPORT}"
   LOCAL_MAINDB_SSH_PORT=""
   unset SERVER_METRICS_JUMP_CONNECT_PORT
+  local maindb_ssh_fwd_target
+  maindb_ssh_fwd_target="$(_portal_maindb_ssh_loopback_target)"
 
   if [[ "${JUMP_HOST_ENABLED}" =~ ^(1|true|yes|on)$ ]]; then
     require_var JUMP_HOST
@@ -113,7 +121,7 @@ setup_portal_maindb_tunnel() {
       PORTAL_REMOTE_TUNNEL_PID="$(
         ssh -S "${PORTAL_JUMP_SOCKET}" "${PORTAL_JUMP_TARGET}" "bash -lc '
           log=${REMOTE_BOOTSTRAP_LOG@Q}
-          inner_ssh=\"ssh -o BatchMode=yes -o PreferredAuthentications=publickey -o PasswordAuthentication=no -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p ${SERVER_SSH_PORT@Q} -N -L 127.0.0.1:${REMOTE_PGPORT}:127.0.0.1:${PGPORT} -L 127.0.0.1:${REMOTE_MAINDB_SSH_PORT}:127.0.0.1:${SERVER_SSH_PORT} ${MAINDB_JUMP_USERNAME}@${PGHOST}\"
+          inner_ssh=\"ssh -o BatchMode=yes -o PreferredAuthentications=publickey -o PasswordAuthentication=no -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p ${SERVER_SSH_PORT@Q} -N -L 127.0.0.1:${REMOTE_PGPORT}:127.0.0.1:${PGPORT} -L 127.0.0.1:${REMOTE_MAINDB_SSH_PORT}:${maindb_ssh_fwd_target@Q}:${SERVER_SSH_PORT} ${MAINDB_JUMP_USERNAME}@${PGHOST}\"
           if [ ${MAINDB_JUMP_USERNAME@Q} = root ]; then
             nohup bash -lc \"\$inner_ssh\" >\"\$log\" 2>&1 < /dev/null &
           elif command -v sudo >/dev/null 2>&1; then
@@ -171,7 +179,7 @@ setup_portal_maindb_tunnel() {
         -p "${SERVER_SSH_PORT}" \
         -i "${ROOT_KEY}" \
         -L "127.0.0.1:${LOCAL_PGPORT}:127.0.0.1:${PGPORT}" \
-        -L "127.0.0.1:${LOCAL_MAINDB_SSH_PORT}:127.0.0.1:${SERVER_SSH_PORT}" \
+        -L "127.0.0.1:${LOCAL_MAINDB_SSH_PORT}:${maindb_ssh_fwd_target}:${SERVER_SSH_PORT}" \
         "${PORTAL_TUNNEL_TARGET}" || return 1
     fi
     LOCAL_PGHOST="127.0.0.1"
@@ -191,11 +199,11 @@ setup_portal_maindb_tunnel() {
       -p "${SERVER_SSH_PORT}" \
       -i "${ROOT_KEY}" \
       -L "127.0.0.1:${LOCAL_PGPORT}:127.0.0.1:${PGPORT}" \
-      -L "127.0.0.1:${LOCAL_MAINDB_SSH_PORT}:127.0.0.1:${SERVER_SSH_PORT}" \
+      -L "127.0.0.1:${LOCAL_MAINDB_SSH_PORT}:${maindb_ssh_fwd_target}:${SERVER_SSH_PORT}" \
       "${PORTAL_TUNNEL_TARGET}" || return 1
     LOCAL_PGHOST="127.0.0.1"
-    # Paramiko jump: direct to MainDB SSH (manual ssh -p PORT user@PGHOST). Local forward to
-    # remote 127.0.0.1:PORT often gets RST when sshd does not listen on loopback (common on cloud).
+    # Paramiko jump: direct to MainDB SSH (manual ssh -p PORT user@PGHOST). Tunneled 127.0.0.1
+    # local port still works; the remote -L target uses PGHOST (see _portal_maindb_ssh_loopback_target).
     SERVER_METRICS_JUMP_HOST="${PGHOST}"
     SERVER_METRICS_JUMP_USER="${SERVER_SSH_USER}"
     SERVER_METRICS_JUMP_CONNECT_PORT="${SERVER_SSH_PORT}"
