@@ -3100,9 +3100,11 @@ def _normalize_bootstrap_auth_modes(env):
     if bool(env.get("jump_host_enabled")):
         jump_user = str(env.get("jump_ssh_username") or "root").strip() or "root"
         jump_key_path = str(env.get("jump_ssh_key_path") or "").strip()
-        if jump_key_path and os.path.exists(jump_key_path):
+        jump_mode = str(env.get("jump_ssh_mode") or "root_password").strip()
+        if jump_mode in {"root_key", "user_key"} and jump_key_path and os.path.exists(jump_key_path):
             env["jump_ssh_mode"] = "root_key" if jump_user == "root" else "user_key"
             env["jump_ssh_password"] = ""
+        # Password jump modes keep the saved password even when a runtime key file exists on disk.
     return env
 
 
@@ -3288,9 +3290,8 @@ def _bootstrap_environment_runtime(env_id):
         ssh_mode_current in {"root_password", "user_password_sudo"}
         or not (str(env.get("ssh_key_path") or "").strip() and os.path.exists(str(env.get("ssh_key_path") or "").strip()))
     )
-    needs_jump_key_install = bool(env.get("jump_host_enabled")) and (
-        jump_mode_current in {"root_password", "user_password"}
-        or not (str(env.get("jump_ssh_key_path") or "").strip() and os.path.exists(str(env.get("jump_ssh_key_path") or "").strip()))
+    needs_jump_key_install = bool(env.get("jump_host_enabled")) and jump_mode_current in {"root_key", "user_key"} and (
+        not (str(env.get("jump_ssh_key_path") or "").strip() and os.path.exists(str(env.get("jump_ssh_key_path") or "").strip()))
     )
     # Always re-read postgres password on bootstrap (stale/wrong saved values break collectors).
     needs_pg_password = True
