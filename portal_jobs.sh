@@ -149,6 +149,16 @@ if [[ -n "${ROOT_KEY:-}" && -r "${ROOT_KEY}" ]]; then
         --jump-user "${SERVER_METRICS_JUMP_USER}"
         --jump-key "${ROOT_KEY}"
       )
+    elif [[ ! "${JUMP_HOST_ENABLED}" =~ ^(1|true|yes|on)$ ]]; then
+      echo "SSH server metrics via MainDB ${PGHOST}:${SERVER_SSH_PORT} (${SERVER_SSH_USER})" >&2
+      SSH_METRICS_ARGS+=(
+        --user "${SERVER_METRICS_TARGET_USER}"
+        --key "${ROOT_KEY}"
+        --jump-host "${PGHOST}"
+        --jump-port "${SERVER_SSH_PORT}"
+        --jump-user "${SERVER_SSH_USER}"
+        --jump-key "${ROOT_KEY}"
+      )
     elif [[ "${LOCAL_PGHOST:-}" == "127.0.0.1" && -n "${LOCAL_MAINDB_SSH_PORT:-}" ]]; then
       echo "SSH server metrics via tunneled MainDB SSH 127.0.0.1:${LOCAL_MAINDB_SSH_PORT} (${SERVER_SSH_USER})" >&2
       SSH_METRICS_ARGS+=(
