@@ -6,6 +6,7 @@
 #   --mode storage   → storage nodes (buckets) with Driver + DirectIO
 #   --mode infra     → unified CSV with both servers + storage nodes
 #   --mode tasks     → background tasks per server to CSV
+#   --mode global_admins → portal Global Administrators (name + access role)
 #
 # Notes:
 # - In "tasks" mode, default outfile becomes "tasks.csv" if the default "output.csv" wasn't overridden.
@@ -1313,6 +1314,174 @@ def run_certificate(self, filename):
     logging.info('Finished portal certificate task.')
 
 
+GLOBAL_ADMINS_HEADERS = ['Name', 'FirstName', 'LastName', 'Email', 'Role', 'Access', 'Disabled']
+GLOBAL_ADMINS_INCLUDE = ['name', 'role', 'email', 'firstName', 'lastName', 'disabled']
+
+
+def _portal_object_field(obj, key, default=''):
+    if obj is None:
+        return default
+    if isinstance(obj, dict):
+        val = obj.get(key, default)
+        if isinstance(val, dict):
+            for nest in ('val', 'value', '_value'):
+                if nest in val:
+                    val = val[nest]
+                    break
+        if val is None:
+            return default
+        return str(val).strip()
+    val = getattr(obj, key, default)
+    if val is None:
+        return default
+    return str(val).strip()
+
+
+def _global_admin_role_labels(role_raw):
+    text = str(role_raw or "").strip()
+    norm = re.sub(r'[^a-z0-9]', '', text.lower())
+    if norm in {'readwriteadmin', 'readwriteadministrator'} or 'readwrite' in norm:
+        code = text or 'ReadWriteAdmin'
+        return code, 'Read/Write Administrator', 'read/write'
+    if norm in {'readonlyadmin', 'readonlyadministrator'} or ('readonly' in norm and 'admin' in norm):
+        code = text or 'ReadOnlyAdmin'
+        return code, 'Read Only Administrator', 'read-only'
+    if norm == 'support' or 'supportadmin' in norm:
+        code = text or 'Support'
+        return code, 'Support Administrator', 'support'
+    if 'compliance' in norm:
+        code = text or 'ComplianceOfficer'
+        return code, 'Compliance Officer', 'compliance'
+    if norm == 'disabled':
+        return text or 'Disabled', 'Disabled', 'disabled'
+    if text:
+        return text, text, text
+    return '', '', 'unknown'
+
+
+def _global_admin_record_to_row(rec):
+    name = _portal_object_field(rec, 'name')
+    if not name:
+        return None
+    role_raw = _portal_object_field(rec, 'role')
+    role_code, access, _ = _global_admin_role_labels(role_raw)
+    email = _portal_object_field(rec, 'email') or name
+    return {
+        'Name': name,
+        'FirstName': _portal_object_field(rec, 'firstName'),
+        'LastName': _portal_object_field(rec, 'lastName'),
+        'Email': email,
+        'Role': role_code,
+        'Access': access,
+        'Disabled': _portal_object_field(rec, 'disabled'),
+    }
+
+
+def _normalize_global_admin_rows(objs):
+    rows = []
+    for rec in objs or []:
+        row = _global_admin_record_to_row(rec)
+        if row:
+            rows.append(row)
+    rows.sort(key=lambda r: (str(r.get('Name') or '').lower()))
+    return rows
+
+
+def _get_global_administrators(admin):
+    try:
+        listed = _with_reauth(
+            admin,
+            lambda: list(admin.admins.list_admins(include=GLOBAL_ADMINS_INCLUDE)),
+            retries=1,
+            label="list_global_admins",
+        )
+        if listed:
+            rows = _normalize_global_admin_rows(listed)
+            if rows:
+                logging.info("Global administrators: %s row(s) from SDK list_admins", len(rows))
+                return rows
+    except Exception as exc:
+        logging.warning("Global administrators list_admins failed: %s", exc)
+
+    for attempt in range(2):
+        api_candidates = []
+        core = getattr(admin, "_core", None)
+        direct_api = getattr(admin, "api", None)
+        if direct_api is not None:
+            api_candidates.append(direct_api)
+        if core is not None and getattr(core, "api", None) is not None:
+            api_candidates.append(core.api)
+
+        for api in api_candidates:
+            raw_wrapper = getattr(api, "_session", None)
+            raw_session = getattr(raw_wrapper, "session", None)
+            raw_loop = getattr(raw_session, "_loop", None)
+            baseurl = getattr(api, "baseurl", "").rstrip("/")
+            if raw_session is not None and raw_loop is not None and baseurl:
+                async def _fetch_admins_text():
+                    async with raw_session.get(f"{baseurl}/administrators?format=jsonext", ssl=False) as response:
+                        return await response.text()
+
+                try:
+                    payload = json.loads(raw_loop.run_until_complete(_fetch_admins_text()))
+                    objs = _extract_query_objects(payload)
+                    rows = _normalize_global_admin_rows(objs)
+                    if rows:
+                        logging.info("Global administrators: %s row(s) from raw API", len(rows))
+                        return rows
+                except Exception as exc:
+                    logging.debug("Global administrators raw fetch failed: %s", exc)
+                    if "Session expired" in str(exc) and attempt == 0 and _reauth(admin):
+                        break
+
+            for method_name in ("get", "raw_get"):
+                method = getattr(api, method_name, None)
+                if not callable(method):
+                    continue
+                try:
+                    payload = method('/administrators?format=jsonext')
+                    objs = _extract_query_objects(payload)
+                    rows = _normalize_global_admin_rows(objs)
+                    if rows:
+                        logging.info("Global administrators: %s row(s) via %s", len(rows), method_name)
+                        return rows
+                except Exception as exc:
+                    logging.debug("Global administrators fetch via %s failed: %s", method_name, exc)
+                    if "Session expired" in str(exc) and attempt == 0 and _reauth(admin):
+                        break
+
+    logging.warning("Global administrators: no rows collected")
+    return []
+
+
+def write_global_admins_header(filename):
+    with open(filename, mode='a', newline='', encoding='utf-8-sig') as f:
+        w = csv.writer(f, dialect='excel', delimiter=',', quotechar='"', quoting=csv.QUOTE_MINIMAL)
+        w.writerow(GLOBAL_ADMINS_HEADERS)
+
+
+def write_global_admins(admin, filename):
+    rows = _get_global_administrators(admin)
+    with open(filename, mode='a', newline='', encoding='utf-8-sig') as f:
+        w = csv.writer(f, dialect='excel', delimiter=',', quotechar='"', quoting=csv.QUOTE_MINIMAL)
+        for row in rows:
+            w.writerow([row.get(h, '') for h in GLOBAL_ADMINS_HEADERS])
+    logging.info("Wrote global administrators CSV to %s (%s rows)", filename, len(rows))
+
+
+def run_global_admins(admin, filename):
+    logging.info('Starting global administrators task')
+    if os.path.exists(filename):
+        logging.info('Appending to existing file.')
+    else:
+        write_global_admins_header(filename)
+    try:
+        write_global_admins(admin, filename)
+    except Exception as e:
+        logging.warning("An error occurred: " + str(e))
+    logging.info('Finished global administrators task.')
+
+
 def write_servers_header(filename):
     with open(filename, mode='a', newline='', encoding='utf-8-sig') as f:
         w = csv.writer(f, dialect='excel', delimiter=',', quotechar='"', quoting=csv.QUOTE_MINIMAL)
@@ -2242,7 +2411,7 @@ def main():
     ap.add_argument("--global-admin", action="store_true", help="Use GlobalAdmin session (default is tenant user via ServicesPortal)")
     ap.add_argument("--all-tenants", action="store_true", help="Scan across all tenants (Global Admin only; filers mode)")
     ap.add_argument("-o", "--outfile", default="output.csv", help="Output CSV file")
-    ap.add_argument("--mode", choices=["filers", "servers", "storage", "infra", "tasks", "certificate"], default="filers", help="What to export to CSV")
+    ap.add_argument("--mode", choices=["filers", "servers", "storage", "infra", "tasks", "certificate", "global_admins"], default="filers", help="What to export to CSV")
     ap.add_argument("--ensure-remote", action="store_true", help="Open remote access for each filer before collection (filers mode)")
     ap.add_argument("--verify-ssl", action="store_true", default=env_bool("CTERA_VERIFY_SSL", False), help="Verify CTERA portal TLS certificates. Default is disabled for internal/self-signed portals.")
     ap.add_argument("-v", "--verbose", action="store_true", help="Verbose logging")
@@ -2299,6 +2468,9 @@ def main():
 
         elif args.mode == "certificate":
             run_certificate(sess, args.outfile)
+
+        elif args.mode == "global_admins":
+            run_global_admins(sess, args.outfile)
 
         elif args.mode == "infra":
             _browse_global_admin_safe(sess)
