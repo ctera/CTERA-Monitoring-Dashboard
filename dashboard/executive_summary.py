@@ -142,6 +142,42 @@ def _deployment_nic_count(hosts_rows, servers_rows):
     return max(counts)
 
 
+def _portal_tls_certificate_summary(cert_rows, warn_cert):
+    if not cert_rows:
+        return _section_line("Portal TLS certificate — not collected (run portal jobs)", muted=True)
+    row = cert_rows[0]
+    err = str(row.get("Error") or "").strip()
+    if err:
+        return _section_line(f"Portal TLS certificate — collect error: {err}", muted=True)
+    host = str(row.get("Host") or "").strip()
+    cn = str(row.get("SubjectCN") or host or "portal").strip()
+    issuer = str(row.get("IssuerCN") or "").strip()
+    not_after = str(row.get("NotAfter") or "").strip()
+    if not_after and "T" in not_after:
+        not_after = not_after.split("T", 1)[0]
+    days = str(row.get("CertDaysLeft") or "").strip()
+    status = str(row.get("Status") or "").strip()
+    parts = [f"{cn} expires {not_after}" if not_after else cn]
+    if days:
+        parts.append(f"{days} days left")
+    if issuer:
+        parts.append(f"issuer {issuer}")
+    line = " — ".join(parts)
+    sev = ""
+    if warn_cert:
+        for field in ("Status", "CertDaysLeft"):
+            sev = warn_cert(field, row.get(field, ""), row) or sev
+            if sev in ("bad", "warn"):
+                break
+    if sev == "bad" or status == "Expired":
+        return _section_line(f"Portal TLS certificate — EXPIRED — {line}")
+    if sev == "warn" or status == "ExpiringSoon":
+        return _section_line(f"Portal TLS certificate — expiring soon — {line}")
+    if status and status != "OK":
+        return _section_line(f"Portal TLS certificate — {status} — {line}", muted=True)
+    return _section_line(f"Portal TLS certificate — {line}")
+
+
 def _replication_summary(repl_rows):
     if not repl_rows:
         return _section_line("Replication — no data collected", muted=True)
@@ -166,6 +202,7 @@ def build_portal_executive_sections(
     repl_rows,
     snap_rows,
     lrq_rows,
+    cert_rows,
     infra_rows,
     edge_bad,
     edge_warn,
@@ -176,6 +213,7 @@ def build_portal_executive_sections(
     warn_task,
     warn_pg,
     warn_storage,
+    warn_cert,
 ):
     sections = []
 
@@ -281,7 +319,7 @@ def build_portal_executive_sections(
         else _section_line("Long running tasks", [_section_line(x) for x in task_hits[:8]])
     )
 
-    sections.append(_section_line("Portal TLS certificate — not collected by dashboard yet", muted=True))
+    sections.append(_portal_tls_certificate_summary(cert_rows, warn_cert))
 
     expiring = _license_expiring_lines(licenses_rows)
     if expiring:
@@ -308,7 +346,7 @@ def build_portal_executive_sections(
 
     sections.append(
         _section_line(
-            "Manual / external items not in dashboard: WAF mode, AWS orphaned resources, weekly VM backups, certificate expiry, log review, customer-specific notes.",
+            "Manual / external items not in dashboard: WAF mode, AWS orphaned resources, weekly VM backups, log review, customer-specific notes.",
             muted=True,
         )
     )

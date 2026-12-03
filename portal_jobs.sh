@@ -111,6 +111,9 @@ collect_replace "${FEATHERDASH_DATA_DIR}/servers.csv" -o \
 collect_replace "${FEATHERDASH_DATA_DIR}/tasks.csv" -o \
   python ctera_collect.py -H "${CTERA_HOST}" -u "${CTERA_USERNAME}" -p "${CTERA_PASSWORD}" --mode tasks --global-admin
 
+collect_replace "${FEATHERDASH_DATA_DIR}/certificate.csv" -o \
+  python ctera_collect.py -H "${CTERA_HOST}" -u "${CTERA_USERNAME}" -p "${CTERA_PASSWORD}" --mode certificate
+
 # Remove only pg_healthcheck outputs — do not delete replication_status.csv / snapshots.csv
 # (written by ssh_collect_from_pg.sh); a failed run after rm left the Snapshots tab empty.
 rm -f \
