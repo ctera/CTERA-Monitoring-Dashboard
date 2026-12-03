@@ -70,6 +70,24 @@ def _license_expiring_lines(licenses_rows, warn_days=30):
     return expiring
 
 
+def _format_task_elapsed_human(seconds_raw):
+    try:
+        sec = float(str(seconds_raw).strip())
+    except (TypeError, ValueError):
+        return str(seconds_raw or "").strip() or "?"
+    if sec >= 86400:
+        days = int(sec // 86400)
+        hours = (sec % 86400) / 3600.0
+        if hours >= 0.1:
+            return f"{days}d {hours:.1f}h"
+        return f"{days}d"
+    if sec >= 3600:
+        return f"{sec / 3600.0:.1f}h"
+    if sec >= 60:
+        return f"{sec / 60.0:.0f}m"
+    return f"{int(sec)}s"
+
+
 def _long_running_tasks(tasks_rows, warn_task):
     hits = []
     for row in tasks_rows or []:
@@ -79,7 +97,8 @@ def _long_running_tasks(tasks_rows, warn_task):
         sev = warn_task("ElapsedSeconds", row.get("ElapsedSeconds", ""), row) if warn_task else ""
         if sev in ("bad", "warn"):
             name = str(row.get("TaskName") or "").strip() or "task"
-            hits.append(f"{name} ({row.get('ElapsedSeconds', '')}s)")
+            elapsed = _format_task_elapsed_human(row.get("ElapsedSeconds", ""))
+            hits.append(f"{name} ({elapsed})")
     return hits
 
 
