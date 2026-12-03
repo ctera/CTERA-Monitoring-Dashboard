@@ -142,6 +142,58 @@ def _deployment_nic_count(hosts_rows, servers_rows):
     return max(counts)
 
 
+def _global_admin_access_short(access, role):
+    access_l = str(access or "").lower()
+    role_l = str(role or "").lower()
+    if "read/write" in access_l or "readwrite" in role_l.replace("_", "").replace(" ", ""):
+        return "read/write"
+    if "read only" in access_l or "readonly" in role_l.replace("_", "").replace(" ", ""):
+        return "read-only"
+    if "support" in access_l or role_l == "support":
+        return "support"
+    if "compliance" in access_l:
+        return "compliance"
+    if "disabled" in access_l or role_l == "disabled":
+        return "disabled"
+    if access:
+        return str(access).strip()
+    if role:
+        return str(role).strip()
+    return "unknown"
+
+
+def global_admins_access_line(admins_rows):
+    """Comma-separated user (access) text for UI and executive summary."""
+    sec = _global_administrators_summary(admins_rows)
+    text = str(sec.get("text") or "").strip()
+    prefix = "Global administrators — "
+    if text.startswith(prefix):
+        return text[len(prefix):]
+    return text
+
+
+def _global_administrators_summary(admins_rows):
+    if not admins_rows:
+        return _section_line("Global administrators — not collected (run portal jobs)", muted=True)
+    active_bits = []
+    disabled_bits = []
+    for row in admins_rows:
+        name = str(row.get("Name") or row.get("Email") or "").strip()
+        if not name:
+            continue
+        if _truthy_cell(row.get("Disabled")):
+            disabled_bits.append(name)
+            continue
+        short = _global_admin_access_short(row.get("Access"), row.get("Role"))
+        active_bits.append(f"{name} ({short})")
+    if not active_bits and not disabled_bits:
+        return _section_line("Global administrators — none returned", muted=True)
+    line = "Global administrators — " + ", ".join(active_bits) if active_bits else "Global administrators — no active accounts"
+    if disabled_bits:
+        line += f"; disabled: {', '.join(disabled_bits)}"
+    return _section_line(line)
+
+
 def _portal_tls_certificate_summary(cert_rows, warn_cert):
     if not cert_rows:
         return _section_line("Portal TLS certificate — not collected (run portal jobs)", muted=True)
@@ -203,6 +255,7 @@ def build_portal_executive_sections(
     snap_rows,
     lrq_rows,
     cert_rows,
+    global_admins_rows,
     infra_rows,
     edge_bad,
     edge_warn,
@@ -320,6 +373,7 @@ def build_portal_executive_sections(
     )
 
     sections.append(_portal_tls_certificate_summary(cert_rows, warn_cert))
+    sections.append(_global_administrators_summary(global_admins_rows))
 
     expiring = _license_expiring_lines(licenses_rows)
     if expiring:
