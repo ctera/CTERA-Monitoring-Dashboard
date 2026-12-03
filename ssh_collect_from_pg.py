@@ -892,6 +892,7 @@ echo "__PORTAL_STORAGE_UTIL_NOT_FOUND__"
 
 PORTAL_REPLICATION_STATUS_COMMAND = """
 export PATH="$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+ran=0
 for candidate in \
   portal.sh \
   /usr/local/bin/portal.sh \
@@ -906,10 +907,11 @@ do
   fi
   if [ -n "$resolved" ]; then
     "$resolved" replication_status 2>&1
-    exit 0
+    ran=1
+    break
   fi
 done
-if [ "$(id -u)" -ne 0 ] && sudo -n true 2>/dev/null; then
+if [ "$ran" = 0 ] && [ "$(id -u)" -ne 0 ] && sudo -n true 2>/dev/null; then
   for candidate in \
     /usr/local/bin/portal.sh \
     portal.sh \
@@ -918,11 +920,14 @@ if [ "$(id -u)" -ne 0 ] && sudo -n true 2>/dev/null; then
   do
     if sudo -n test -x "$candidate" 2>/dev/null; then
       sudo -n "$candidate" replication_status 2>&1
-      exit 0
+      ran=1
+      break
     fi
   done
 fi
-echo "__PORTAL_REPLICATION_NOT_FOUND__"
+if [ "$ran" = 0 ]; then
+  echo "__PORTAL_REPLICATION_NOT_FOUND__"
+fi
 """.strip()
 
 INFRA_CSV_HEADERS = [
@@ -1086,7 +1091,18 @@ def build_server_exec_fn(jump_client, args, server):
             timeout=args.ssh_timeout,
         )
     if jump_client and server.get("main_db"):
-        return lambda cmd: ssh_exec_text(jump_client, as_root_command(cmd, use_sudo=args.sudo))
+        sudo_app = _hop_target_sudo(
+            args.sudo, jump_run_as_user=jump_run_as, target_user=args.user
+        )
+        return lambda cmd, h=host: jump_exec_text(
+            jump_client,
+            h,
+            args.user,
+            cmd,
+            target_sudo=sudo_app,
+            jump_run_as_user=jump_run_as,
+            timeout=args.ssh_timeout,
+        )
     return None
 
 
@@ -1696,8 +1712,12 @@ def main():
                 )
                 m = gather_metrics(None, exec_text=exec_fn)
             elif jump_client and s.get("main_db"):
-                exec_fn = lambda cmd: ssh_exec_text(jump_client, as_root_command(cmd, use_sudo=args.sudo))
-                m = gather_metrics(jump_client, exec_text=exec_fn)
+                exec_fn = build_portal_manage_exec_fn(jump_client, args, s)
+                if exec_fn:
+                    m = gather_metrics(None, exec_text=exec_fn)
+                else:
+                    exec_fn = lambda cmd: ssh_exec_text(jump_client, as_root_command(cmd, use_sudo=args.sudo))
+                    m = gather_metrics(jump_client, exec_text=exec_fn)
             else:
                 client = connect_ssh(
                     host, args.user, port=args.port, pkey=pkey,
@@ -1708,9 +1728,8 @@ def main():
                 m = gather_metrics(client, exec_text=exec_fn)
                 client.close()
 
-            portal_exec_fn = build_portal_manage_exec_fn(jump_client, args, s) or exec_fn
             try:
-                image_version, service_version = collect_portal_build_versions(portal_exec_fn)
+                image_version, service_version = collect_portal_build_versions(exec_fn)
                 meta["ImageVersion"] = image_version
                 meta["ServiceVersion"] = service_version
             except Exception as exc:
@@ -1768,7 +1787,7 @@ def main():
                 docker_rows_out.extend(gather_docker_rows(meta, exec_fn, previous_docker_counts))
             if meta["MainDB"]:
                 try:
-                    replication = gather_replication_status(portal_exec_fn)
+                    replication = gather_replication_status(exec_fn)
                     replication_rows_out.append({
                         "Name": meta["Name"],
                         "Host": meta["Host"],
@@ -1801,7 +1820,7 @@ def main():
                         "RawJson": "",
                     })
                 try:
-                    snapshots = gather_storage_snapshots(portal_exec_fn)
+                    snapshots = gather_storage_snapshots(exec_fn)
                     snapshot_rows_out.append({
                         "Name": meta["Name"],
                         "Host": meta["Host"],
@@ -1831,8 +1850,9 @@ def main():
                     })
             elif args.replication_out and not replication_db_found:
                 try:
-                    if host_has_replication_role(exec_fn):
-                        replication = gather_replication_status(exec_fn)
+                    repl_fn = build_portal_manage_exec_fn(jump_client, args, s) or exec_fn
+                    if host_has_replication_role(repl_fn):
+                        replication = gather_replication_status(repl_fn)
                         replication_rows_out.append({
                             "Name": meta["Name"],
                             "Host": meta["Host"],
