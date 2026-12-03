@@ -179,6 +179,32 @@ def _portal_versions_from_infra_rows(infra_rows):
     return "", ""
 
 
+def _portal_build_version_for_env(env):
+    """Latest portal image (or service) version from collectors for an environment."""
+    env_id = (env or {}).get("id")
+    if not env_id:
+        return ""
+    try:
+        cfg = load_conf_for_environment(env_id)
+    except Exception:
+        return ""
+    sh_cfg = cfg.get("servers_health") or {}
+    metrics_csv = sh_cfg.get("metrics_csv") or ""
+    hosts_rows, _ = read_csv_rows(_csv_path_abs(cfg, metrics_csv) if metrics_csv else "")
+    image, service = _portal_versions_from_hosts_rows(hosts_rows)
+    if not image and not service:
+        infra_csv = (cfg.get("infrastructure") or {}).get("probes_csv") or ""
+        infra_rows, _ = read_csv_rows(_csv_path_abs(cfg, infra_csv) if infra_csv else "")
+        fb_image, fb_service = _portal_versions_from_infra_rows(infra_rows)
+        image = image or fb_image
+        service = service or fb_service
+    if image:
+        return image
+    if service:
+        return f"Service {service}"
+    return ""
+
+
 def _parse_env_settings_file(path):
     values = {}
     try:
@@ -3835,6 +3861,7 @@ def _environment_payload():
         item["infra_critical"] = int(infra_sev.get("bad") or 0)
         item["infra_warning"] = int(infra_sev.get("warn") or 0)
         item["infra_probe_rows"] = int(infra_sev.get("rows") or 0)
+        item["portal_version"] = _portal_build_version_for_env(item)
     return {
         "items": items,
         "count": len(items),
@@ -7346,6 +7373,7 @@ async function runAISummary(){
         const tr = document.createElement('tr');
         tr.innerHTML = '<td><strong>' + env.name + '</strong></td>'
           + '<td>' + (env.portal_fqdn || env.portal_ip || '-') + '</td>'
+          + '<td>' + (env.portal_version || '-') + '</td>'
           + '<td>' + (env.main_db_ip || env.pg_host || '-') + '</td>'
           + '<td>' + (env.enabled ? '<span class="pill pill-ok">Enabled</span>' : '<span class="pill pill-muted">Disabled</span>') + '</td>'
           + '<td>' + formatInfraHealthCell(env) + '</td>'
@@ -8461,6 +8489,7 @@ async function runAISummary(){
             <tr>
               <th>Name</th>
               <th>Portal</th>
+              <th>Version</th>
               <th>MainDB</th>
               <th>Status</th>
               <th>Infrastructure</th>
