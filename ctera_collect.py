@@ -2255,6 +2255,15 @@ def main():
     if args.mode == "tasks" and args.outfile == "output.csv":
         args.outfile = "tasks.csv"
 
+    if args.mode == "certificate":
+        class _TlsOnly:
+            pass
+
+        probe = _TlsOnly()
+        probe._featherdash_tls_host = args.host
+        run_certificate(probe, args.outfile)
+        return
+
     Session = GlobalAdmin if args.global_admin else ServicesPortal
     sess = Session(args.host)
     try:
