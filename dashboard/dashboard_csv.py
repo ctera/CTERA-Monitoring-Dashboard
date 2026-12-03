@@ -9544,8 +9544,8 @@ async function runAISummary(){
     </div>
     <div class="subtabs">
       <button class="healthsubbtn" data-health-sub="health_overview" onclick="showHealthTab('health_overview')">Overview</button>
-      <button class="healthsubbtn" data-health-sub="health_nomad" onclick="showHealthTab('health_nomad')">Nomad{% if nomad_summary.tone != 'ok' %}<span class="badge">{{ nomad_summary.sources_checked }}</span>{% endif %}</button>
-      <button class="healthsubbtn" data-health-sub="health_consul" onclick="showHealthTab('health_consul')">Consul{% if consul_summary.tone != 'ok' %}<span class="badge">{{ consul_summary.sources_checked }}</span>{% endif %}</button>
+      <button class="healthsubbtn" data-health-sub="health_nomad" onclick="showHealthTab('health_nomad')">Nomad{% if nomad_summary.tone != 'ok' %}<span class="badge">{{ nomad_summary.error_sources or nomad_summary.mismatch_sources or 1 }}</span>{% endif %}</button>
+      <button class="healthsubbtn" data-health-sub="health_consul" onclick="showHealthTab('health_consul')">Consul{% if consul_summary.tone != 'ok' %}<span class="badge">{{ consul_summary.error_sources or consul_summary.mismatch_sources or 1 }}</span>{% endif %}</button>
       <button class="healthsubbtn" data-health-sub="health_docker" onclick="showHealthTab('health_docker')">Docker{% if docker_summary.bad %}<span class="badge">{{ docker_summary.bad }}</span>{% endif %}{% if docker_summary.warn %}<span class="tabbadge warn" style="margin-left:6px;">{{ docker_summary.warn }}</span>{% endif %}</button>
     </div>
 
@@ -10866,6 +10866,8 @@ def _cluster_consistency_summary(rows, key_field, ok_values=None):
 
     return {
         "sources_checked": len(grouped),
+        "error_sources": error_sources,
+        "mismatch_sources": mismatch_sources,
         "distinct_views": len(view_counts),
         "reference_view": reference_hash,
         "reference_members": len(reference_keys),
