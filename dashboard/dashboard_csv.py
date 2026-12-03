@@ -562,6 +562,7 @@ DEFAULT_CONF = {
         "servers_csv": _data_path("servers.csv"),
         "storage_csv": _data_path("storage.csv"),
         "tasks_csv": _data_path("tasks.csv"),
+        "certificate_csv": _data_path("certificate.csv"),
         "licenses_csv": os.path.join(DEFAULT_DB_DIR, "licenses.csv")
     },
     "postgres": {
@@ -624,6 +625,7 @@ def load_conf():
             "servers_csv": os.path.join(data_dir, "servers.csv"),
             "storage_csv": os.path.join(data_dir, "storage.csv"),
             "tasks_csv": os.path.join(data_dir, "tasks.csv"),
+            "certificate_csv": os.path.join(data_dir, "certificate.csv"),
             "licenses_csv": os.path.join(db_dir, "licenses.csv"),
         }
         base["postgres"] = {**base.get("postgres", {}), "base_dir": db_dir}
@@ -637,7 +639,7 @@ def load_conf():
     base["csv_path"] = _abspath_from_app(base.get("csv_path"))
     base["tenants_csv"] = _abspath_from_app(base.get("tenants_csv"))
     portal = base.get("portal", {})
-    for key in ("servers_csv", "storage_csv", "tasks_csv", "licenses_csv"):
+    for key in ("servers_csv", "storage_csv", "tasks_csv", "certificate_csv", "licenses_csv"):
         portal[key] = _abspath_from_app(portal.get(key))
     base["portal"] = portal
     # fix postgres base dir
@@ -679,6 +681,7 @@ def load_conf_for_environment(env_id=None):
         "servers_csv": os.path.join(data_dir, "servers.csv"),
         "storage_csv": os.path.join(data_dir, "storage.csv"),
         "tasks_csv": os.path.join(data_dir, "tasks.csv"),
+        "certificate_csv": os.path.join(data_dir, "certificate.csv"),
         "licenses_csv": os.path.join(db_dir, "licenses.csv"),
     }
     cfg["postgres"] = {**(cfg.get("postgres") or {}), "base_dir": db_dir}
@@ -1703,6 +1706,14 @@ def make_portal_warn_fn(ext, section):
             return eval_level(val, rule, row=row) or ''
 
         # built-ins (backstop)
+        if section == "certificate" and c == "status":
+            st = str(val or "").strip()
+            if st == "Expired":
+                return "bad"
+            if st == "ExpiringSoon":
+                return "warn"
+            if st == "Error":
+                return "bad"
         if section == "servers" and c == "connected":
             return 'bad' if (_boolish(val) is not True) else ''
         if section == "tasks":
@@ -3728,6 +3739,7 @@ def _executive_summary_block(env):
     storage_rows, _ = read_csv_rows(portal_cfg.get("storage_csv"))
     tasks_rows, _ = read_csv_rows(portal_cfg.get("tasks_csv"))
     tasks_rows = filter_dashboard_tasks(tasks_rows)
+    cert_rows, _ = read_csv_rows(portal_cfg.get("certificate_csv"))
     licenses_rows, _ = read_csv_rows(portal_cfg.get("licenses_csv"))
 
     metrics_csv = (cfg.get("servers_health") or {}).get("metrics_csv") or ""
@@ -3749,6 +3761,7 @@ def _executive_summary_block(env):
     warn_hosts = make_servers_health_warn_fn(ext)
     warn_task = make_portal_warn_fn(ext, "tasks")
     warn_storage = make_portal_warn_fn(ext, "storage")
+    warn_cert = make_portal_warn_fn(ext, "certificate")
     warn_pg = make_pg_warn_fn(ext)
 
     image, service = _portal_versions_from_hosts_rows(hosts_rows)
@@ -3766,6 +3779,7 @@ def _executive_summary_block(env):
         repl_rows=repl_rows,
         snap_rows=snap_rows,
         lrq_rows=lrq_rows,
+        cert_rows=cert_rows,
         infra_rows=infra_rows,
         edge_bad=int(edge_counts.get("bad") or 0),
         edge_warn=int(edge_counts.get("warn") or 0),
@@ -3776,6 +3790,7 @@ def _executive_summary_block(env):
         warn_task=warn_task,
         warn_pg=warn_pg,
         warn_storage=warn_storage,
+        warn_cert=warn_cert,
     )
     title = str(env.get("name") or env.get("environment_name") or "Portal").strip()
     return {"title": title, "href": _portal_admin_href(env), "sections": sections}
@@ -3967,6 +3982,8 @@ def _warn_fn_for_dataset(cfg, dataset_key):
         return lambda field_name, value, row: make_portal_warn_fn(ext, "storage")(field_name, value, row)
     if dataset_key == "portal_tasks":
         return lambda field_name, value, row: make_portal_warn_fn(ext, "tasks")(field_name, value, row)
+    if dataset_key == "portal_certificate":
+        return lambda field_name, value, row: make_portal_warn_fn(ext, "certificate")(field_name, value, row)
     if dataset_key == "servers_health":
         return lambda field_name, value, row: make_servers_health_warn_fn(ext)(field_name, value, row)
     if dataset_key == "servers_health_docker":
@@ -4402,6 +4419,8 @@ def _threshold_dataset_configs(cfg):
         datasets.append({"key": "portal_storage", "label": "Portal Storage", "kind": "portal", "section": "storage", "path": portal_cfg.get("storage_csv")})
     if portal_cfg.get("tasks_csv"):
         datasets.append({"key": "portal_tasks", "label": "Portal Tasks", "kind": "portal", "section": "tasks", "path": portal_cfg.get("tasks_csv")})
+    if portal_cfg.get("certificate_csv"):
+        datasets.append({"key": "portal_certificate", "label": "Portal TLS Certificate", "kind": "portal", "section": "certificate", "path": portal_cfg.get("certificate_csv")})
 
     infra_csv = (cfg.get("infrastructure") or {}).get("probes_csv")
     if infra_csv:
@@ -9221,6 +9240,7 @@ async function runAISummary(){
       <button class="portalsubbtn" data-portal-sub="portal_servers" onclick="showPortalTab('portal_servers')">Servers{% if c_servers.bad %}<span class="badge">{{ c_servers.bad }}</span>{% endif %}{% if c_servers.warn %}<span class="tabbadge warn" style="margin-left:6px;">{{ c_servers.warn }}</span>{% endif %}</button>
       <button class="portalsubbtn" data-portal-sub="portal_storage" onclick="showPortalTab('portal_storage')">Storage Nodes{% if c_storage.bad %}<span class="badge">{{ c_storage.bad }}</span>{% endif %}{% if c_storage.warn %}<span class="tabbadge warn" style="margin-left:6px;">{{ c_storage.warn }}</span>{% endif %}</button>
       <button class="portalsubbtn" data-portal-sub="portal_tasks" onclick="showPortalTab('portal_tasks')">Tasks{% if c_tasks.bad %}<span class="badge">{{ c_tasks.bad }}</span>{% endif %}{% if c_tasks.warn %}<span class="tabbadge warn" style="margin-left:6px;">{{ c_tasks.warn }}</span>{% endif %}</button>
+      <button class="portalsubbtn" data-portal-sub="portal_certificate" onclick="showPortalTab('portal_certificate')">TLS Certificate{% if c_certificate.bad %}<span class="badge">{{ c_certificate.bad }}</span>{% endif %}{% if c_certificate.warn %}<span class="tabbadge warn" style="margin-left:6px;">{{ c_certificate.warn }}</span>{% endif %}</button>
       <button class="portalsubbtn" data-portal-sub="portal_licenses" onclick="showPortalTab('portal_licenses')">Licenses{% if c_licenses.bad %}<span class="badge">{{ c_licenses.bad }}</span>{% endif %}{% if c_licenses.warn %}<span class="tabbadge warn" style="margin-left:6px;">{{ c_licenses.warn }}</span>{% endif %}</button>
       </div>
 
@@ -9339,6 +9359,30 @@ async function runAISummary(){
                 {% set cell = r.get(h, '') %}
                 {% set cls = style_tasks_cell(h, cell, r) %}
                 {% set sev = warn_task_cell(h, cell, r) %}
+                <td class="{{ cls }} {{ 'sev-critical' if sev == 'bad' else ('sev-warning' if sev == 'warn' else '') }}">{{ display_cell(h, cell) }}</td>
+              {% endfor %}
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div id="portal_certificate" class="portalpane" style="display:none">
+      <div class="controls">
+        <strong>Portal TLS certificate</strong>
+        <div class="sub">TLS handshake to the portal FQDN (from <code>certificate.csv</code>). File: <code>{{ portal_certificate_src }}</code> &nbsp;·&nbsp; Updated: <span class="sub" data-local-time="{{ portal_certificate_mtime }}">{{ portal_certificate_mtime or '?' }}</span></div>
+      </div>
+      <div class="table-wrap">
+        <table id="certificateTable">
+          <thead><tr>{% for h in certificate_headers %}<th>{{ display_header(h) }}</th>{% endfor %}</tr></thead>
+          <tbody>
+            {% for r in certificate_rows %}
+            <tr>
+              {% for h in certificate_headers %}
+                {% set cell = r.get(h, '') %}
+                {% set cls = style_certificate_cell(h, cell, r) %}
+                {% set sev = warn_certificate_cell(h, cell, r) %}
                 <td class="{{ cls }} {{ 'sev-critical' if sev == 'bad' else ('sev-warning' if sev == 'warn' else '') }}">{{ display_cell(h, cell) }}</td>
               {% endfor %}
             </tr>
@@ -11327,6 +11371,7 @@ def index():
     servers_rows, servers_headers = read_csv_rows(cfg["portal"]["servers_csv"])
     storage_rows, storage_headers = read_csv_rows(cfg["portal"]["storage_csv"])
     tasks_rows, tasks_headers = read_csv_rows((cfg.get("portal") or {}).get("tasks_csv"))
+    certificate_rows, certificate_headers = read_csv_rows((cfg.get("portal") or {}).get("certificate_csv"))
     licenses_rows, licenses_headers = read_csv_rows((cfg.get("portal") or {}).get("licenses_csv"))
     if not tasks_rows:
         alt = os.path.join(APP_DIR, "..", "task.csv")
@@ -11361,14 +11406,17 @@ def index():
     warn_server_cell = make_portal_warn_fn(ext, "servers")
     warn_storage_cell = make_portal_warn_fn(ext, "storage")
     warn_task_cell = make_portal_warn_fn(ext, "tasks")
+    warn_certificate_cell = make_portal_warn_fn(ext, "certificate")
     style_server_cell = make_portal_style_fn(ext, "servers")
     style_storage_cell = make_portal_style_fn(ext, "storage")
     style_tasks_cell = make_portal_style_fn(ext, "tasks")
+    style_certificate_cell = make_portal_style_fn(ext, "certificate")
 
     # aggregate Portal badge counts across the three sections
     c_servers = _count_row_severity(servers_rows, servers_headers, warn_server_cell)
     c_storage = _count_row_severity(storage_rows, storage_headers, warn_storage_cell)
     c_tasks = _count_row_severity(tasks_rows, tasks_headers, warn_task_cell)
+    c_certificate = _count_row_severity(certificate_rows, certificate_headers, warn_certificate_cell)
     licenses_bad = 0
     for row in licenses_rows:
         expired = str(row.get("expired") or "").strip().lower() in {"true", "1", "yes", "y", "on"}
@@ -11381,13 +11429,14 @@ def index():
     expired_licenses = sum(1 for row in licenses_rows if str(row.get("expired") or "").strip().lower() in {"true", "1", "yes", "y", "on"})
     portal_license_rows = sum(1 for row in licenses_rows if str(row.get("portal_license") or "").strip().lower() in {"true", "1", "yes", "y", "on"})
     portal_counts = {
-        "bad": c_servers["bad"] + c_storage["bad"] + c_tasks["bad"] + c_licenses["bad"],
-        "warn": c_servers["warn"] + c_storage["warn"] + c_tasks["warn"] + c_licenses["warn"],
+        "bad": c_servers["bad"] + c_storage["bad"] + c_tasks["bad"] + c_certificate["bad"] + c_licenses["bad"],
+        "warn": c_servers["warn"] + c_storage["warn"] + c_tasks["warn"] + c_certificate["warn"] + c_licenses["warn"],
     }
     portal_section_cards = [
         _section_card("Servers", len(servers_rows), c_servers),
         _section_card("Storage", len(storage_rows), c_storage),
         _section_card("Tasks", len(tasks_rows), c_tasks),
+        _section_card("TLS Certificate", len(certificate_rows), c_certificate),
         _section_card("Licenses", len(licenses_rows), c_licenses),
     ]
 
@@ -11467,6 +11516,7 @@ def index():
     portal_servers_src = portal_cfg.get("servers_csv", "")
     portal_storage_src = portal_cfg.get("storage_csv", "")
     portal_tasks_src = portal_cfg.get("tasks_csv", "")
+    portal_certificate_src = portal_cfg.get("certificate_csv", "")
 
     def _norm_src(pth):
         if not pth:
@@ -11481,14 +11531,16 @@ def index():
     portal_servers_src = _norm_src(portal_servers_src)
     portal_storage_src = _norm_src(portal_storage_src)
     portal_tasks_src = _norm_src(portal_tasks_src)
+    portal_certificate_src = _norm_src(portal_certificate_src)
     portal_licenses_src = _norm_src(portal_cfg.get("licenses_csv", ""))
 
     portal_servers_mtime = _file_mtime_iso(portal_servers_src)
     portal_storage_mtime = _file_mtime_iso(portal_storage_src)
     portal_tasks_mtime = _file_mtime_iso(portal_tasks_src)
+    portal_certificate_mtime = _file_mtime_iso(portal_certificate_src)
     portal_licenses_mtime = _file_mtime_iso(portal_licenses_src)
 
-    portal_rows_total = len(servers_rows) + len(storage_rows) + len(tasks_rows) + len(licenses_rows)
+    portal_rows_total = len(servers_rows) + len(storage_rows) + len(tasks_rows) + len(certificate_rows) + len(licenses_rows)
     pg_rows_total = sum(int(v.get("row_count", 0) or 0) for v in pg_views)
     overview_cards = [
         _overview_card("Tenants", "tenants", len(tenants_rows), tenants_counts, tenants_mtime),
@@ -11560,6 +11612,7 @@ def index():
         {"label": "Portal Servers", "updated_utc": portal_servers_mtime},
         {"label": "Portal Storage", "updated_utc": portal_storage_mtime},
         {"label": "Portal Tasks", "updated_utc": portal_tasks_mtime},
+        {"label": "Portal TLS Certificate", "updated_utc": portal_certificate_mtime},
         {"label": "Portal Licenses", "updated_utc": portal_licenses_mtime},
         {"label": "Postgres", "updated_utc": _file_mtime_iso(os.path.join(base_dir, "wraparound_summary.csv"))},
         {"label": "Servers Health", "updated_utc": metrics_mtime},
@@ -11612,11 +11665,14 @@ def index():
         servers_rows=servers_rows, servers_headers=servers_headers,
         storage_rows=storage_rows, storage_headers=storage_headers,
         tasks_rows=tasks_rows, tasks_headers=tasks_headers,
+        certificate_rows=certificate_rows, certificate_headers=certificate_headers,
         licenses_rows=licenses_rows, licenses_headers=licenses_headers,
         licenses_display_headers=licenses_display_headers,
-        c_servers=c_servers, c_storage=c_storage, c_tasks=c_tasks, c_licenses=c_licenses,
+        c_servers=c_servers, c_storage=c_storage, c_tasks=c_tasks, c_certificate=c_certificate, c_licenses=c_licenses,
         warn_server_cell=warn_server_cell, warn_storage_cell=warn_storage_cell, warn_task_cell=warn_task_cell,
+        warn_certificate_cell=warn_certificate_cell,
         style_server_cell=style_server_cell, style_storage_cell=style_storage_cell, style_tasks_cell=style_tasks_cell,
+        style_certificate_cell=style_certificate_cell,
         portal_counts=portal_counts, portal_section_cards=portal_section_cards,
         valid_licenses=valid_licenses, expired_licenses=expired_licenses, portal_license_rows=portal_license_rows,
         portal_build_host=portal_build_host, portal_image_version=portal_image_version,
@@ -11634,8 +11690,10 @@ def index():
         docker_csv=docker_csv, docker_mtime=docker_mtime, docker_rows=docker_rows, docker_headers=docker_headers,
         docker_summary=docker_summary, docker_row_class=_docker_row_class, warn_docker=warn_docker,
         # portal sources
-        portal_servers_src=portal_servers_src, portal_storage_src=portal_storage_src, portal_tasks_src=portal_tasks_src, portal_licenses_src=portal_licenses_src,
-        portal_servers_mtime=portal_servers_mtime, portal_storage_mtime=portal_storage_mtime, portal_tasks_mtime=portal_tasks_mtime, portal_licenses_mtime=portal_licenses_mtime,
+        portal_servers_src=portal_servers_src, portal_storage_src=portal_storage_src, portal_tasks_src=portal_tasks_src,
+        portal_certificate_src=portal_certificate_src, portal_licenses_src=portal_licenses_src,
+        portal_servers_mtime=portal_servers_mtime, portal_storage_mtime=portal_storage_mtime, portal_tasks_mtime=portal_tasks_mtime,
+        portal_certificate_mtime=portal_certificate_mtime, portal_licenses_mtime=portal_licenses_mtime,
         # tenants
         tenants_src=tenants_src, tenants_mtime=tenants_mtime,
         tenants_rows=tenants_rows, tenants_headers=tenants_headers, style_tenants=style_tenants,
