@@ -1035,6 +1035,40 @@ def build_server_exec_fn(jump_client, args, server):
     return None
 
 
+def build_portal_manage_exec_fn(jump_client, args, server):
+    """portal-manage must run on the node as SERVER_METRICS_TARGET_USER (ctera), not via the
+    catalog main_db shortcut (AWS jump/ec2-user on the catalog host misses portal-manage)."""
+    host = server.get("default_ipaddr") or server.get("public_ipaddr")
+    if not host or not jump_client:
+        return None
+    jump_run_as = _jump_run_as_on_jump_host(args.jump_run_as_user, args.via_main_db_host)
+    sudo_app = _hop_target_sudo(
+        args.sudo, jump_run_as_user=jump_run_as, target_user=args.user
+    )
+    if args.via_main_db_host:
+        return lambda cmd, h=host: target_exec_text_via_main_db(
+            jump_client,
+            args.via_main_db_host,
+            args.via_main_db_user or args.user,
+            h,
+            args.user,
+            cmd,
+            target_sudo=sudo_app,
+            jump_run_as_user=jump_run_as,
+            timeout=args.ssh_timeout,
+            main_db_port=args.via_main_db_port,
+        )
+    return lambda cmd, h=host: jump_exec_text(
+        jump_client,
+        h,
+        args.user,
+        cmd,
+        target_sudo=sudo_app,
+        jump_run_as_user=jump_run_as,
+        timeout=args.ssh_timeout,
+    )
+
+
 def collect_infrastructure_probes(args):
     out_path = str(args.infra_out or "").strip()
     if not out_path:
@@ -1200,7 +1234,8 @@ def collect_infrastructure_probes(args):
                 clock_fail += 1
 
             try:
-                text = exec_fn(PORTAL_MANAGE_STATUS_COMMAND)
+                pm_exec_fn = build_portal_manage_exec_fn(jump_client, args, server) or exec_fn
+                text = pm_exec_fn(PORTAL_MANAGE_STATUS_COMMAND)
                 result, detail = assess_portal_manage_for_server(
                     roles_text,
                     text,
