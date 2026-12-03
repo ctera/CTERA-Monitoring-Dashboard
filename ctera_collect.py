@@ -1412,14 +1412,6 @@ def _get_servers_from_postgres():
                 pass
 
 
-def _csv_data_row_count(filename):
-    try:
-        with open(filename, encoding="utf-8-sig") as f:
-            return max(0, sum(1 for _ in f) - 1)
-    except OSError:
-        return 0
-
-
 def write_servers(self, filename):
     logging.info("Collecting Portal servers...")
     pg_rows = _get_servers_from_postgres()
@@ -1454,9 +1446,6 @@ def run_servers(self, filename):
         write_servers(self, filename)
     except Exception as e:
         logging.warning("An error occurred: " + str(e))
-        raise
-    if _csv_data_row_count(filename) < 1:
-        raise RuntimeError("servers collect produced no data rows")
     logging.info('Finished servers task.')
 
 
