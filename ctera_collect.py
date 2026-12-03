@@ -1567,6 +1567,10 @@ def _get_servers_from_postgres():
             except Exception as exc:
                 last_error = exc
                 logging.warning("Portal servers Postgres query %s failed: %s", label, exc)
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
         if last_error is not None:
             logging.warning("Portal servers Postgres: all queries failed; last error: %s", last_error)
         return []
@@ -1794,6 +1798,10 @@ def _get_storage_locations_from_postgres():
             except Exception as exc:
                 last_error = exc
                 logging.warning("Storage locations Postgres query %s failed: %s", label, exc)
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
         if last_error is not None:
             logging.warning("Storage locations Postgres: all queries failed; last error: %s", last_error)
         return []
@@ -2470,6 +2478,7 @@ def main():
             run_certificate(sess, args.outfile)
 
         elif args.mode == "global_admins":
+            _browse_global_admin_safe(sess)
             run_global_admins(sess, args.outfile)
 
         elif args.mode == "infra":
