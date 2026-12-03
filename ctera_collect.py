@@ -1423,30 +1423,24 @@ def _resolve_location_driver(location):
         return LOCATION_STORAGE_MAP.get(clsname, clsname)
     return ""
 
-def _get_storage_locations_from_postgres():
-    pg_host = str(os.environ.get("LOCAL_PGHOST") or os.environ.get("PGHOST") or "").strip()
-    pg_port = str(os.environ.get("LOCAL_PGPORT") or os.environ.get("PGPORT") or "5432").strip() or "5432"
-    pg_database = str(os.environ.get("PGDATABASE") or "postgres").strip() or "postgres"
-    pg_user = str(os.environ.get("PGUSER") or "postgres").strip() or "postgres"
-    pg_password = str(os.environ.get("PGPASSWORD") or "").strip()
+def _storage_locations_rows_to_dicts(rows):
+    return [
+        {
+            "name": row[0],
+            "storage": row[1],
+            "bucket": row[2],
+            "readOnly": row[3],
+            "directUpload": row[4],
+            "dedicatedPortal": row[5],
+        }
+        for row in rows
+    ]
 
-    if not pg_host or not pg_password:
-        return []
 
-    conn = None
-    try:
-        conn = psycopg2.connect(
-            host=pg_host,
-            port=pg_port,
-            dbname=pg_database,
-            user=pg_user,
-            password=pg_password,
-            sslmode=os.environ.get("PG_SSLMODE") or os.environ.get("PGSSLMODE") or "disable",
-            connect_timeout=5,
-        )
-        with conn.cursor() as cur:
-            cur.execute(
-                """
+_STORAGE_LOCATIONS_PG_SQL = [
+    (
+        "full",
+        """
                 select
                   bo_loc.name as name,
                   l.storage as storage,
@@ -1461,22 +1455,80 @@ def _get_storage_locations_from_postgres():
                   on bo_portal.uid = l.dedicated_portal_id
                 where coalesce(bo_loc.is_deleted, false) = false
                 order by bo_loc.name
-                """
-            )
-            rows = cur.fetchall()
-        return [
-            {
-                "name": row[0],
-                "storage": row[1],
-                "bucket": row[2],
-                "readOnly": row[3],
-                "directUpload": row[4],
-                "dedicatedPortal": row[5],
-            }
-            for row in rows
-        ]
+                """,
+    ),
+    (
+        "compact",
+        """
+                select
+                  bo_loc.name as name,
+                  l.storage as storage,
+                  l.bucket as bucket,
+                  l.readonly as "readOnly",
+                  false as "directUpload",
+                  '' as dedicated_portal_name
+                from locations l
+                join base_objects bo_loc
+                  on bo_loc.uid = l.uid
+                where coalesce(bo_loc.is_deleted, false) = false
+                order by bo_loc.name
+                """,
+    ),
+]
+
+
+def _get_storage_locations_from_postgres():
+    pg_host = str(os.environ.get("LOCAL_PGHOST") or os.environ.get("PGHOST") or "").strip()
+    pg_port = str(os.environ.get("LOCAL_PGPORT") or os.environ.get("PGPORT") or "5432").strip() or "5432"
+    pg_database = str(os.environ.get("PGDATABASE") or "postgres").strip() or "postgres"
+    pg_user = str(os.environ.get("PGUSER") or "postgres").strip() or "postgres"
+    pg_password = str(os.environ.get("PGPASSWORD") or "").strip()
+
+    if not pg_host or not pg_password:
+        logging.warning(
+            "Storage locations Postgres skipped (host=%s, password set=%s)",
+            pg_host or "(empty)",
+            bool(pg_password),
+        )
+        return []
+
+    conn = None
+    last_error = None
+    try:
+        conn = psycopg2.connect(
+            host=pg_host,
+            port=pg_port,
+            dbname=pg_database,
+            user=pg_user,
+            password=pg_password,
+            sslmode=os.environ.get("PG_SSLMODE") or os.environ.get("PGSSLMODE") or "disable",
+            connect_timeout=10,
+        )
+        for label, sql in _STORAGE_LOCATIONS_PG_SQL:
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(sql)
+                    rows = cur.fetchall()
+                if rows:
+                    logging.info(
+                        "Storage locations: %s row(s) from Postgres (%s on %s:%s)",
+                        len(rows),
+                        label,
+                        pg_host,
+                        pg_port,
+                    )
+                    return _storage_locations_rows_to_dicts(rows)
+                if label == "full":
+                    logging.info("Storage locations: Postgres (%s) returned 0 rows", label)
+                    return []
+            except Exception as exc:
+                last_error = exc
+                logging.warning("Storage locations Postgres query %s failed: %s", label, exc)
+        if last_error is not None:
+            logging.warning("Storage locations Postgres: all queries failed; last error: %s", last_error)
+        return []
     except Exception as exc:
-        logging.debug("Storage locations fetch via Postgres failed: %s", exc)
+        logging.warning("Storage locations Postgres connect failed (%s:%s): %s", pg_host, pg_port, exc)
         return []
     finally:
         if conn is not None:
@@ -1602,12 +1654,14 @@ def write_buckets_header(filename):
 
 
 def write_buckets(self, filename):
-    logging.info("Collecting Storage Nodes (Buckets) from Global Admin...")
-    _with_reauth(self, lambda: self.portals.browse_global_admin(), retries=1, label="browse_global_admin_storage")
+    logging.info("Collecting Storage Nodes (Buckets)...")
+    locations = _get_storage_locations(self)
+    if not locations:
+        _with_reauth(self, lambda: self.portals.browse_global_admin(), retries=1, label="browse_global_admin_storage")
+        locations = _get_storage_locations(self)
 
     with open(filename, mode='a', newline='', encoding='utf-8-sig') as f:
         w = csv.writer(f, dialect='excel', delimiter=',', quotechar='"', quoting=csv.QUOTE_MINIMAL)
-        locations = _get_storage_locations(self)
         if locations:
             for loc in locations:
                 w.writerow([
