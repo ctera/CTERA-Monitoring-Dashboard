@@ -374,7 +374,7 @@ def parse_storage_snapshot_status(text):
         line = raw_line.strip()
         if not line:
             continue
-        if "EBS Volume Snapshots" in line:
+        if "EBS Volume Snapshots" in line or "Volume Snapshots" in line:
             in_snapshots = True
             continue
         if not in_snapshots:
@@ -391,7 +391,7 @@ def parse_storage_snapshot_status(text):
             "LatestSnapshot": "",
             "PreviousSnapshot": "",
             "RecentSnapshots": "",
-            "CollectionError": "",
+            "CollectionError": "No Volume Snapshots section in portal-storage-util.sh status output",
         }
     latest = snapshot_names[-1] if snapshot_names else ""
     previous = snapshot_names[-2] if len(snapshot_names) >= 2 else ""
@@ -407,16 +407,32 @@ def parse_storage_snapshot_status(text):
 
 
 def gather_storage_snapshots(exec_text):
+    # Keep this script flat (no shell functions/exit) — nested SSH quoting breaks easily on AWS.
     cmd = r"""
+export PATH="$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 if command -v portal-storage-util.sh >/dev/null 2>&1; then
-  portal-storage-util.sh status 2>/dev/null
+  portal-storage-util.sh status 2>&1
 elif [ -x /usr/local/bin/portal-storage-util.sh ]; then
-  /usr/local/bin/portal-storage-util.sh status 2>/dev/null
+  /usr/local/bin/portal-storage-util.sh status 2>&1
+elif [ "$(id -u)" -ne 0 ] && sudo -n true 2>/dev/null && sudo -n test -x /usr/local/bin/portal-storage-util.sh 2>/dev/null; then
+  sudo -n /usr/local/bin/portal-storage-util.sh status 2>&1
+elif [ "$(id -u)" -ne 0 ] && sudo -n true 2>/dev/null; then
+  sudo -n portal-storage-util.sh status 2>&1
 else
-  echo ''
+  echo '__PORTAL_STORAGE_UTIL_NOT_FOUND__'
 fi
 """
     text = exec_text(cmd)
+    if "__PORTAL_STORAGE_UTIL_NOT_FOUND__" in str(text or ""):
+        return {
+            "Status": "ERROR",
+            "SnapshotCount": 0,
+            "LatestSnapshot": "",
+            "PreviousSnapshot": "",
+            "RecentSnapshots": "",
+            "CollectionError": "portal-storage-util.sh not found or not executable",
+            "RawOutput": str(text or "").strip(),
+        }
     parsed = parse_storage_snapshot_status(text)
     parsed["RawOutput"] = str(text or "").strip()
     return parsed
@@ -1759,20 +1775,19 @@ def main():
                     })
                 try:
                     snapshots = gather_storage_snapshots(exec_fn)
-                    if snapshots["Status"] != "NotAvailable":
-                        snapshot_rows_out.append({
-                            "Name": meta["Name"],
-                            "Host": meta["Host"],
-                            "UID": meta["UID"],
-                            "Role": "MainDB",
-                            "LatestSnapshot": snapshots["LatestSnapshot"],
-                            "PreviousSnapshot": snapshots["PreviousSnapshot"],
-                            "RecentSnapshots": snapshots.get("RecentSnapshots", ""),
-                            "SnapshotCount": snapshots["SnapshotCount"],
-                            "Status": snapshots["Status"],
-                            "CollectionError": snapshots["CollectionError"],
-                            "RawOutput": snapshots["RawOutput"],
-                        })
+                    snapshot_rows_out.append({
+                        "Name": meta["Name"],
+                        "Host": meta["Host"],
+                        "UID": meta["UID"],
+                        "Role": "MainDB",
+                        "LatestSnapshot": snapshots["LatestSnapshot"],
+                        "PreviousSnapshot": snapshots["PreviousSnapshot"],
+                        "RecentSnapshots": snapshots.get("RecentSnapshots", ""),
+                        "SnapshotCount": snapshots["SnapshotCount"],
+                        "Status": snapshots["Status"],
+                        "CollectionError": snapshots["CollectionError"],
+                        "RawOutput": snapshots["RawOutput"],
+                    })
                 except Exception as exc:
                     snapshot_rows_out.append({
                         "Name": meta["Name"],
@@ -2000,14 +2015,20 @@ def main():
             "LatestSnapshot","PreviousSnapshot","RecentSnapshots","SnapshotCount",
             "Status","CollectionError","RawOutput"
         ]
-        tmp = args.snapshots_out + ".tmp"
-        os.makedirs(os.path.dirname(args.snapshots_out), exist_ok=True)
-        with open(tmp, "w", newline="", encoding="utf-8") as f:
-            w = csv.DictWriter(f, fieldnames=snapshot_headers)
-            w.writeheader()
-            for r in snapshot_rows_out:
-                w.writerow({h: r.get(h, "") for h in snapshot_headers})
-        os.replace(tmp, args.snapshots_out)
+        if snapshot_rows_out:
+            tmp = args.snapshots_out + ".tmp"
+            os.makedirs(os.path.dirname(args.snapshots_out), exist_ok=True)
+            with open(tmp, "w", newline="", encoding="utf-8") as f:
+                w = csv.DictWriter(f, fieldnames=snapshot_headers)
+                w.writeheader()
+                for r in snapshot_rows_out:
+                    w.writerow({h: r.get(h, "") for h in snapshot_headers})
+            os.replace(tmp, args.snapshots_out)
+        else:
+            print(
+                f"WARNING: No snapshot rows collected; keeping existing {args.snapshots_out} if present",
+                flush=True,
+            )
 
     if jump_client:
         jump_client.close()
