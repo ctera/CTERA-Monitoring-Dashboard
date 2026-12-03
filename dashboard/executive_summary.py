@@ -162,6 +162,23 @@ def _global_admin_access_short(access, role):
     return "unknown"
 
 
+def _format_global_admin_entry(row, *, include_access=True):
+    name = str(row.get("Name") or "").strip()
+    email = str(row.get("Email") or "").strip()
+    if not name:
+        name = email
+    if not name:
+        return ""
+    if not include_access:
+        if email and email.lower() != name.lower():
+            return f"{name} ({email})"
+        return name
+    short = _global_admin_access_short(row.get("Access"), row.get("Role"))
+    if email and email.lower() != name.lower():
+        return f"{name} ({email}, {short})"
+    return f"{name} ({short})"
+
+
 def global_admins_access_line(admins_rows):
     """Comma-separated user (access) text for UI and executive summary."""
     sec = _global_administrators_summary(admins_rows)
@@ -178,14 +195,14 @@ def _global_administrators_summary(admins_rows):
     active_bits = []
     disabled_bits = []
     for row in admins_rows:
-        name = str(row.get("Name") or row.get("Email") or "").strip()
-        if not name:
-            continue
         if _truthy_cell(row.get("Disabled")):
-            disabled_bits.append(name)
+            label = _format_global_admin_entry(row, include_access=False)
+            if label:
+                disabled_bits.append(label)
             continue
-        short = _global_admin_access_short(row.get("Access"), row.get("Role"))
-        active_bits.append(f"{name} ({short})")
+        label = _format_global_admin_entry(row, include_access=True)
+        if label:
+            active_bits.append(label)
     if not active_bits and not disabled_bits:
         return _section_line("Global administrators — none returned", muted=True)
     line = "Global administrators — " + ", ".join(active_bits) if active_bits else "Global administrators — no active accounts"
