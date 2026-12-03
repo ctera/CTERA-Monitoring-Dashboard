@@ -349,17 +349,9 @@ def parse_replication_status(text):
 
 
 def gather_replication_status(exec_text):
-    cmd = r"""
-if command -v portal.sh >/dev/null 2>&1; then
-  portal.sh replication_status 2>/dev/null
-elif [ -x /usr/local/bin/portal.sh ]; then
-  /usr/local/bin/portal.sh replication_status 2>/dev/null
-else
-  echo ''
-fi
-"""
-    text = exec_text(cmd)
-    if not str(text or "").strip():
+    text = exec_text(PORTAL_REPLICATION_STATUS_COMMAND)
+    body = str(text or "").strip()
+    if not body or "__PORTAL_REPLICATION_NOT_FOUND__" in body:
         raise RuntimeError("portal.sh replication_status returned no output")
     return parse_replication_status(text)
 
@@ -815,30 +807,9 @@ def parse_portal_manage_versions(text):
 
 
 def collect_portal_build_versions(exec_fn):
-    version_text = exec_fn(
-        """
-export PATH="$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-for candidate in \
-  portal-manage.sh \
-  /usr/local/bin/portal-manage.sh \
-  /usr/bin/portal-manage.sh \
-  /opt/ctera/bin/portal-manage.sh \
-  portal.sh \
-  /usr/local/bin/portal.sh \
-  /usr/bin/portal.sh \
-  /opt/ctera/bin/portal.sh
-do
-  if command -v "$candidate" >/dev/null 2>&1; then
-    resolved="$(command -v "$candidate")"
-    "$resolved" status 2>/dev/null && exit 0
-  fi
-  if [ -x "$candidate" ]; then
-    "$candidate" status 2>/dev/null && exit 0
-  fi
-done
-true
-""".strip()
-    )
+    version_text = exec_fn(PORTAL_MANAGE_STATUS_COMMAND)
+    if "__PORTAL_MANAGE_NOT_FOUND__" in str(version_text or ""):
+        raise RuntimeError("portal-manage/portal status returned no output")
     image_version, service_version = parse_portal_manage_versions(version_text)
     if image_version or service_version:
         return image_version, service_version
@@ -917,6 +888,41 @@ if [ "$(id -u)" -ne 0 ] && sudo -n true 2>/dev/null; then
   done
 fi
 echo "__PORTAL_STORAGE_UTIL_NOT_FOUND__"
+""".strip()
+
+PORTAL_REPLICATION_STATUS_COMMAND = """
+export PATH="$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+for candidate in \
+  portal.sh \
+  /usr/local/bin/portal.sh \
+  /usr/bin/portal.sh \
+  /opt/ctera/bin/portal.sh
+do
+  resolved=""
+  if command -v "$candidate" >/dev/null 2>&1; then
+    resolved="$(command -v "$candidate")"
+  elif [ -x "$candidate" ]; then
+    resolved="$candidate"
+  fi
+  if [ -n "$resolved" ]; then
+    "$resolved" replication_status 2>&1
+    exit 0
+  fi
+done
+if [ "$(id -u)" -ne 0 ] && sudo -n true 2>/dev/null; then
+  for candidate in \
+    /usr/local/bin/portal.sh \
+    portal.sh \
+    /usr/bin/portal.sh \
+    /opt/ctera/bin/portal.sh
+  do
+    if sudo -n test -x "$candidate" 2>/dev/null; then
+      sudo -n "$candidate" replication_status 2>&1
+      exit 0
+    fi
+  done
+fi
+echo "__PORTAL_REPLICATION_NOT_FOUND__"
 """.strip()
 
 INFRA_CSV_HEADERS = [
@@ -1702,8 +1708,9 @@ def main():
                 m = gather_metrics(client, exec_text=exec_fn)
                 client.close()
 
+            portal_exec_fn = build_portal_manage_exec_fn(jump_client, args, s) or exec_fn
             try:
-                image_version, service_version = collect_portal_build_versions(exec_fn)
+                image_version, service_version = collect_portal_build_versions(portal_exec_fn)
                 meta["ImageVersion"] = image_version
                 meta["ServiceVersion"] = service_version
             except Exception as exc:
@@ -1761,7 +1768,7 @@ def main():
                 docker_rows_out.extend(gather_docker_rows(meta, exec_fn, previous_docker_counts))
             if meta["MainDB"]:
                 try:
-                    replication = gather_replication_status(exec_fn)
+                    replication = gather_replication_status(portal_exec_fn)
                     replication_rows_out.append({
                         "Name": meta["Name"],
                         "Host": meta["Host"],
@@ -1794,8 +1801,7 @@ def main():
                         "RawJson": "",
                     })
                 try:
-                    pm_exec_fn = build_portal_manage_exec_fn(jump_client, args, s) or exec_fn
-                    snapshots = gather_storage_snapshots(pm_exec_fn)
+                    snapshots = gather_storage_snapshots(portal_exec_fn)
                     snapshot_rows_out.append({
                         "Name": meta["Name"],
                         "Host": meta["Host"],
