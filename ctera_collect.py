@@ -1319,12 +1319,121 @@ def write_servers_header(filename):
         w.writerow(['Name', 'Connected', 'IsApplicationServer', 'IsMainDB'])
 
 
+_SERVERS_PG_SQL = [
+    (
+        "application_server",
+        """
+                select
+                  bo.name as name,
+                  s.connected as connected,
+                  coalesce(s.application_server, false) as is_application,
+                  coalesce(s.main_db, false) as main_db
+                from servers s
+                join base_objects bo on bo.uid = s.uid
+                where coalesce(bo.is_deleted, false) = false
+                order by bo.name
+                """,
+    ),
+    (
+        "compact",
+        """
+                select
+                  bo.name as name,
+                  s.connected as connected,
+                  coalesce(s.main_db, false) as main_db
+                from servers s
+                join base_objects bo on bo.uid = s.uid
+                where coalesce(bo.is_deleted, false) = false
+                order by bo.name
+                """,
+    ),
+]
+
+
+def _get_servers_from_postgres():
+    pg_host = str(os.environ.get("LOCAL_PGHOST") or os.environ.get("PGHOST") or "").strip()
+    pg_port = str(os.environ.get("LOCAL_PGPORT") or os.environ.get("PGPORT") or "5432").strip() or "5432"
+    pg_database = str(os.environ.get("PGDATABASE") or "postgres").strip() or "postgres"
+    pg_user = str(os.environ.get("PGUSER") or "postgres").strip() or "postgres"
+    pg_password = str(os.environ.get("PGPASSWORD") or "").strip()
+    if not pg_host or not pg_password:
+        return []
+
+    conn = None
+    last_error = None
+    try:
+        conn = psycopg2.connect(
+            host=pg_host,
+            port=pg_port,
+            dbname=pg_database,
+            user=pg_user,
+            password=pg_password,
+            sslmode=os.environ.get("PG_SSLMODE") or os.environ.get("PGSSLMODE") or "disable",
+            connect_timeout=10,
+        )
+        for label, sql in _SERVERS_PG_SQL:
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(sql)
+                    rows = cur.fetchall()
+                if not rows:
+                    if label == "application_server":
+                        continue
+                    logging.info("Portal servers: Postgres (%s) returned 0 rows", label)
+                    return []
+                out = []
+                for row in rows:
+                    if len(row) >= 4:
+                        out.append((row[0], row[1], row[2], row[3]))
+                    else:
+                        out.append((row[0], row[1], "", row[2]))
+                logging.info(
+                    "Portal servers: %s row(s) from Postgres (%s on %s:%s)",
+                    len(out),
+                    label,
+                    pg_host,
+                    pg_port,
+                )
+                return out
+            except Exception as exc:
+                last_error = exc
+                logging.warning("Portal servers Postgres query %s failed: %s", label, exc)
+        if last_error is not None:
+            logging.warning("Portal servers Postgres: all queries failed; last error: %s", last_error)
+        return []
+    except Exception as exc:
+        logging.warning("Portal servers Postgres connect failed (%s:%s): %s", pg_host, pg_port, exc)
+        return []
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _csv_data_row_count(filename):
+    try:
+        with open(filename, encoding="utf-8-sig") as f:
+            return max(0, sum(1 for _ in f) - 1)
+    except OSError:
+        return 0
+
+
 def write_servers(self, filename):
-    logging.info("Collecting Portal servers from Global Admin...")
-    self.portals.browse_global_admin()
-    servers = self.servers.list_servers(include=SERVER_FIELDS)
+    logging.info("Collecting Portal servers...")
+    pg_rows = _get_servers_from_postgres()
     with open(filename, mode='a', newline='', encoding='utf-8-sig') as f:
         w = csv.writer(f, dialect='excel', delimiter=',', quotechar='"', quoting=csv.QUOTE_MINIMAL)
+        if pg_rows:
+            for name, connected, is_app, main_db in pg_rows:
+                w.writerow([name, connected, is_app, main_db])
+            logging.info("Wrote servers CSV to %s (%s rows from Postgres)", filename, len(pg_rows))
+            return
+
+        logging.info("Portal servers catalog empty/unavailable; trying Global Admin API...")
+        _browse_global_admin_safe(self)
+        servers = self.servers.list_servers(include=SERVER_FIELDS)
         for s in servers:
             w.writerow([
                 getattr(s, 'name', ''),
@@ -1345,6 +1454,9 @@ def run_servers(self, filename):
         write_servers(self, filename)
     except Exception as e:
         logging.warning("An error occurred: " + str(e))
+        raise
+    if _csv_data_row_count(filename) < 1:
+        raise RuntimeError("servers collect produced no data rows")
     logging.info('Finished servers task.')
 
 
