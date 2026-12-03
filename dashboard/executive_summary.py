@@ -94,6 +94,35 @@ def _long_running_queries(lrq_rows, warn_pg):
     return hits
 
 
+def _truthy_cell(val):
+    return str(val or "").strip().lower() in {"true", "1", "yes", "y", "on", "t"}
+
+
+def _deployment_nic_count(hosts_rows, servers_rows):
+    """Site-level NIC count for the version line (Kevin: [1 NIC] / [2 NICs] = eth0 vs eth0+eth1)."""
+    app_names = {
+        str(row.get("Name") or "").strip()
+        for row in servers_rows or []
+        if _truthy_cell(row.get("Connected")) and _truthy_cell(row.get("IsApplicationServer"))
+    }
+    counts = []
+    for row in hosts_rows or []:
+        name = str(row.get("Name") or "").strip()
+        if app_names and name not in app_names:
+            continue
+        if not app_names and not _truthy_cell(row.get("Connected")):
+            continue
+        try:
+            nic = int(str(row.get("NicCount") or "").strip())
+        except ValueError:
+            continue
+        if nic > 0:
+            counts.append(nic)
+    if not counts:
+        return None
+    return max(counts)
+
+
 def _replication_summary(repl_rows):
     if not repl_rows:
         return _section_line("Replication — no data collected", muted=True)
@@ -136,14 +165,11 @@ def build_portal_executive_sections(
         version_bits.append(str(portal_image_version).strip())
     elif portal_service_version:
         version_bits.append(f"Service {portal_service_version}".strip())
-    connected_apps = sum(
-        1
-        for row in servers_rows or []
-        if str(row.get("Connected") or "").strip().lower() in {"true", "1", "yes", "y", "on"}
-        and str(row.get("IsApplicationServer") or "").strip().lower() in {"true", "1", "yes", "y", "on"}
-    )
+    nic_count = _deployment_nic_count(hosts_rows, servers_rows)
     if version_bits:
-        nic_hint = f" [{connected_apps} application server{'s' if connected_apps != 1 else ''}]" if connected_apps else ""
+        nic_hint = ""
+        if nic_count:
+            nic_hint = f" [{nic_count} NIC{'s' if nic_count != 1 else ''}]"
         sections.append(_section_line(f"Version: {' | '.join(version_bits)}{nic_hint}"))
     else:
         sections.append(_section_line("Version: not available in collectors", muted=True))

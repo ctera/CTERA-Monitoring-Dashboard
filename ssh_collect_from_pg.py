@@ -712,6 +712,17 @@ def gather_docker_rows(meta, exec_fn, previous_counts):
 # Metric gatherer over SSH
 # ---------------------------
 
+def count_server_data_nics(exec_text):
+    """Count eth/ens-style data NICs (Kevin summary: [1 NIC] vs [2 NICs])."""
+    try:
+        raw = exec_text(
+            r"ls -1 /sys/class/net 2>/dev/null | grep -E '^(eth[0-9]+|ens[0-9]+|enp[0-9]+s[0-9]+|eno[0-9]+)$' | wc -l"
+        ).strip()
+        return max(0, to_int(raw, 0) or 0)
+    except Exception:
+        return 0
+
+
 def gather_metrics(client, exec_text=None):
     if exec_text is None:
         exec_text = lambda cmd: ssh_exec_text(client, cmd)
@@ -768,9 +779,11 @@ for p in $candidates; do [ -e "$p" ] && list="$list $p"; done
     time.sleep(0.5)
     stat2 = read_cpu_stat_snapshot(exec_text("cat /proc/stat"))
     user_pct, sys_pct, iow_pct, idle_pct = cpu_breakdown(stat1, stat2)
+    nic_count = count_server_data_nics(exec_text)
 
     return {
         "UptimeSeconds": uptime_seconds,
+        "NicCount": nic_count,
         "Load1": l1, "Load5": l5, "Load15": l15,
         "MemTotalBytes": mem_total, "MemUsedBytes": mem_used, "MemUsedPct": mem_used_pct,
         "DiskRootTotalBytes": disk["root"]["total"], "DiskRootUsedBytes": disk["root"]["used"], "DiskRootUsedPct": disk["root"]["pct"],
@@ -1674,6 +1687,7 @@ def main():
                 "ImageVersion": meta["ImageVersion"],
                 "ServiceVersion": meta["ServiceVersion"],
                 "PublicIP": meta["PublicIP"],
+                "NicCount": m.get("NicCount", ""),
 
                 "UptimeSeconds": m["UptimeSeconds"],
                 "Load1": f"{float(m['Load1']):.2f}" if m["Load1"] is not None else "",
@@ -1902,7 +1916,7 @@ def main():
 
     # Write CSV
     headers = [
-        "Name","Host","Status","UID","Connected","MainDB","RunningVersion","ImageVersion","ServiceVersion","PublicIP",
+        "Name","Host","Status","UID","Connected","MainDB","RunningVersion","ImageVersion","ServiceVersion","PublicIP","NicCount",
         "UptimeSeconds","Load1","Load5","Load15",
         "MemTotalGB","MemUsedGB","MemUsedPct",
         "RootDiskSizeGB","RootDiskUsedGB","RootDiskUsedPct",
