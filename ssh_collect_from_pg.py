@@ -406,62 +406,8 @@ def parse_storage_snapshot_status(text):
     }
 
 
-def _node_local_exec_fn(jump_client, args, server, default_exec_fn):
-    """When the jump SSH session is not on the catalog server IP, hop like portal-manage (AWS bastion)."""
-    host = str(server.get("default_ipaddr") or server.get("public_ipaddr") or "").strip()
-    if not jump_client or not host:
-        return default_exec_fn
-    via = str(args.via_main_db_host or "").strip()
-    jump_host = str(args.jump_host or "").strip()
-    need_hop = False
-    if via and host != via:
-        need_hop = True
-    elif not via and jump_host and jump_host != host:
-        need_hop = True
-    if need_hop:
-        return build_portal_manage_exec_fn(jump_client, args, server) or default_exec_fn
-    return default_exec_fn
-
-
 def gather_storage_snapshots(exec_text):
-    # Flat script (no nested shell functions) — nested SSH quoting breaks easily.
-    cmd = r"""
-export PATH="$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-ran=0
-for candidate in \
-  portal-storage-util.sh \
-  /usr/local/bin/portal-storage-util.sh \
-  /usr/bin/portal-storage-util.sh \
-  /opt/ctera/bin/portal-storage-util.sh
-do
-  resolved=""
-  if command -v "$candidate" >/dev/null 2>&1; then
-    resolved="$(command -v "$candidate")"
-  elif [ -x "$candidate" ]; then
-    resolved="$candidate"
-  fi
-  if [ -n "$resolved" ]; then
-    "$resolved" status 2>&1 && ran=1
-    break
-  fi
-done
-if [ "$ran" = 0 ] && [ "$(id -u)" -ne 0 ] && sudo -n true 2>/dev/null; then
-  for candidate in \
-    /usr/local/bin/portal-storage-util.sh \
-    /opt/ctera/bin/portal-storage-util.sh \
-    portal-storage-util.sh
-  do
-    if sudo -n test -x "$candidate" 2>/dev/null; then
-      sudo -n "$candidate" status 2>&1 && ran=1
-      break
-    fi
-  done
-fi
-if [ "$ran" = 0 ]; then
-  echo '__PORTAL_STORAGE_UTIL_NOT_FOUND__'
-fi
-"""
-    text = exec_text(cmd)
+    text = exec_text(PORTAL_STORAGE_UTIL_STATUS_COMMAND)
     if "__PORTAL_STORAGE_UTIL_NOT_FOUND__" in str(text or ""):
         return {
             "Status": "ERROR",
@@ -936,6 +882,41 @@ if [ "$(id -u)" -ne 0 ] && sudo -n true 2>/dev/null; then
   done
 fi
 echo "__PORTAL_MANAGE_NOT_FOUND__"
+""".strip()
+
+PORTAL_STORAGE_UTIL_STATUS_COMMAND = """
+export PATH="$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+for candidate in \
+  portal-storage-util.sh \
+  /usr/local/bin/portal-storage-util.sh \
+  /usr/bin/portal-storage-util.sh \
+  /opt/ctera/bin/portal-storage-util.sh
+do
+  resolved=""
+  if command -v "$candidate" >/dev/null 2>&1; then
+    resolved="$(command -v "$candidate")"
+  elif [ -x "$candidate" ]; then
+    resolved="$candidate"
+  fi
+  if [ -n "$resolved" ]; then
+    "$resolved" status 2>&1
+    exit 0
+  fi
+done
+if [ "$(id -u)" -ne 0 ] && sudo -n true 2>/dev/null; then
+  for candidate in \
+    /usr/local/bin/portal-storage-util.sh \
+    portal-storage-util.sh \
+    /usr/bin/portal-storage-util.sh \
+    /opt/ctera/bin/portal-storage-util.sh
+  do
+    if sudo -n test -x "$candidate" 2>/dev/null; then
+      sudo -n "$candidate" status 2>&1
+      exit 0
+    fi
+  done
+fi
+echo "__PORTAL_STORAGE_UTIL_NOT_FOUND__"
 """.strip()
 
 INFRA_CSV_HEADERS = [
@@ -1813,8 +1794,8 @@ def main():
                         "RawJson": "",
                     })
                 try:
-                    snap_exec_fn = _node_local_exec_fn(jump_client, args, s, exec_fn)
-                    snapshots = gather_storage_snapshots(snap_exec_fn)
+                    pm_exec_fn = build_portal_manage_exec_fn(jump_client, args, s) or exec_fn
+                    snapshots = gather_storage_snapshots(pm_exec_fn)
                     snapshot_rows_out.append({
                         "Name": meta["Name"],
                         "Host": meta["Host"],
