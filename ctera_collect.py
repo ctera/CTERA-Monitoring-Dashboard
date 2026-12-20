@@ -34,6 +34,11 @@ from cterasdk import GlobalAdmin, ServicesPortal
 import cterasdk.settings
 import time
 
+try:
+    from cterasdk.edge.enum import Interval as EdgeStatsInterval
+except ImportError:
+    EdgeStatsInterval = None
+
 
 # -------------------- Filer helpers --------------------
 def get_filer(self, device=None, tenant=None):
@@ -433,6 +438,9 @@ FILER_CSV_HEADER = [
     'Alerts',
     'TimeServer',
     'uptime',
+    'Current Performance',
+    'Max CPU',
+    'Max Memory',
     'RansomProtect ongoingIncidents',
     'RansomProtect excludedUsersCount',
     'RansomProtect blockedUsersCount',
@@ -478,6 +486,205 @@ def _config_is_true(val):
     if val is None:
         return False
     return str(val).strip().lower() in ("true", "1", "yes", "y", "on")
+
+
+def _coerce_stat_float(value):
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value).strip().rstrip("%")
+    if not text or text.upper() in ("N/A", "NA", "UNSUPPORTED"):
+        return None
+    try:
+        return float(text)
+    except (TypeError, ValueError):
+        return None
+
+
+def _stats_direct_current(obj):
+    for key in ("current", "value", "usage", "percent", "cpu", "memory", "memUsage"):
+        if isinstance(obj, dict) and key in obj:
+            val = _coerce_stat_float(obj.get(key))
+            if val is not None:
+                return val
+        if hasattr(obj, key):
+            val = _coerce_stat_float(getattr(obj, key))
+            if val is not None:
+                return val
+    return None
+
+
+def _stats_numeric_series(obj):
+    """Collect numeric points from an SDK /stats payload (shape varies by firmware)."""
+    values = []
+
+    def walk(node, depth=0):
+        if node is None or depth > 8:
+            return
+        direct = _stats_direct_current(node)
+        if direct is not None and not isinstance(node, (list, tuple)):
+            values.append(direct)
+        if isinstance(node, (int, float)) and not isinstance(node, bool):
+            values.append(float(node))
+            return
+        if isinstance(node, str):
+            val = _coerce_stat_float(node)
+            if val is not None:
+                values.append(val)
+            return
+        if isinstance(node, dict):
+            for key, child in node.items():
+                key_l = str(key).lower()
+                if key_l in ("timestamp", "time", "date", "samples"):
+                    if key_l == "samples":
+                        walk(child, depth + 1)
+                    continue
+                walk(child, depth + 1)
+            return
+        if hasattr(node, "__dict__") and not isinstance(node, (str, bytes)):
+            for key in ("samples", "data", "points", "values", "history"):
+                if hasattr(node, key):
+                    walk(getattr(node, key), depth + 1)
+            for key, child in vars(node).items():
+                if key.startswith("_"):
+                    continue
+                key_l = str(key).lower()
+                if key_l in ("timestamp", "time", "date"):
+                    continue
+                walk(child, depth + 1)
+            return
+        if isinstance(node, (list, tuple)):
+            for item in node:
+                walk(item, depth + 1)
+
+    walk(obj)
+    return values
+
+
+def _stats_last_value(obj):
+    current = _stats_direct_current(obj)
+    if current is not None:
+        return current
+    series = _stats_numeric_series(obj)
+    return series[-1] if series else None
+
+
+def _stats_peak_value(obj):
+    series = _stats_numeric_series(obj)
+    return max(series) if series else None
+
+
+def _display_pct(value):
+    text = str(value or "").strip()
+    if not text or text.upper() == "N/A":
+        return "N/A"
+    if text.lower() == "unsupported":
+        return "Unsupported"
+    val = _coerce_stat_float(text)
+    if val is None:
+        return text if "%" in text else f"{text}%"
+    return f"{val:g}%"
+
+
+def _format_max_pct(value):
+    val = _coerce_stat_float(value)
+    if val is None:
+        return "N/A"
+    return f"{val:g}%"
+
+
+def _legacy_perf_monitor_metrics(info):
+    curr_cpu = curr_mem = "N/A"
+    max_cpu = max_mem = "N/A"
+    try:
+        curr_cpu = safe_attr(info, "proc.perfMonitor.current.cpu", default="N/A")
+        curr_mem = safe_attr(info, "proc.perfMonitor.current.memUsage", default="N/A")
+    except Exception:
+        curr_cpu = curr_mem = "N/A"
+    try:
+        samples = safe_attr(info, "proc.perfMonitor.samples", default=None)
+        if samples not in (None, "N/A", ""):
+            cpu_hist = []
+            mem_hist = []
+            for sample in samples:
+                cpu_hist.append(_coerce_stat_float(getattr(sample, "cpu", None)))
+                mem_hist.append(_coerce_stat_float(getattr(sample, "memUsage", None)))
+            cpu_hist = [x for x in cpu_hist if x is not None]
+            mem_hist = [x for x in mem_hist if x is not None]
+            if cpu_hist:
+                max_cpu = f"{max(cpu_hist):g}%"
+            if mem_hist:
+                max_mem = f"{max(mem_hist):g}%"
+    except Exception:
+        pass
+    return curr_cpu, curr_mem, max_cpu, max_mem
+
+
+def _sdk_statistics_metrics(filer, timeout_sec, label):
+    """CPU/memory via edge SSO + /stats (cterasdk edge.statistics, PR 356+)."""
+    if EdgeStatsInterval is None:
+        return None, None, None, None
+    if not hasattr(filer, "remote_access"):
+        return None, None, None, None
+    if not getattr(filer, "remoteAccessUrl", None):
+        logging.debug("Skipping SDK statistics for %s: missing remoteAccessUrl", label)
+        return None, None, None, None
+
+    def _fetch():
+        edge_live = filer.remote_access()
+        if not hasattr(edge_live, "statistics"):
+            return None, None, None, None
+        stats = edge_live.statistics
+        cpu_hour = stats.cpu(EdgeStatsInterval.Hour)
+        mem_hour = stats.memory(EdgeStatsInterval.Hour)
+        cpu_day = stats.cpu(EdgeStatsInterval.Day)
+        mem_day = stats.memory(EdgeStatsInterval.Day)
+        curr_cpu = _stats_last_value(cpu_hour)
+        curr_mem = _stats_last_value(mem_hour)
+        max_cpu = _stats_peak_value(cpu_day)
+        if max_cpu is None:
+            max_cpu = _stats_peak_value(cpu_hour)
+        max_mem = _stats_peak_value(mem_day)
+        if max_mem is None:
+            max_mem = _stats_peak_value(mem_hour)
+        return curr_cpu, curr_mem, max_cpu, max_mem
+
+    try:
+        return _with_timeout(timeout_sec, f"{label}_sdk_stats", _fetch)
+    except Exception as exc:
+        logging.info(
+            "SDK statistics unavailable for %s (%s)",
+            label,
+            _format_collect_error(exc),
+        )
+        return None, None, None, None
+
+
+def _collect_filer_cpu_memory_metrics(filer, info, *, timeout_stats, name):
+    curr_cpu, curr_mem, max_cpu, max_mem = _legacy_perf_monitor_metrics(info)
+    sdk_curr_cpu, sdk_curr_mem, sdk_max_cpu, sdk_max_mem = _sdk_statistics_metrics(
+        filer, timeout_stats, name
+    )
+    if curr_cpu in ("N/A", "", None) and sdk_curr_cpu is not None:
+        curr_cpu = sdk_curr_cpu
+    if curr_mem in ("N/A", "", None) and sdk_curr_mem is not None:
+        curr_mem = sdk_curr_mem
+    if max_cpu == "N/A" and sdk_max_cpu is not None:
+        max_cpu = _format_max_pct(sdk_max_cpu)
+    if max_mem == "N/A" and sdk_max_mem is not None:
+        max_mem = _format_max_pct(sdk_max_mem)
+    current_perf = f"CPU: {_display_pct(curr_cpu)} Mem: {_display_pct(curr_mem)}"
+    logging.info(
+        "Filer perf for %s: %s max_cpu=%s max_mem=%s",
+        name,
+        current_perf,
+        max_cpu,
+        max_mem,
+    )
+    return current_perf, max_cpu, max_mem
 
 
 def _parse_filer_cli_json(raw):
@@ -585,6 +792,7 @@ def write_status(self, p_filename, all_tenants):
     # Hard hangs are killed by filer_jobs.sh process timeout + stale-job recovery.
     TIMEOUT_API   = 12
     TIMEOUT_CLI   = 8
+    TIMEOUT_STATS = 14
     BUDGET_PER_FILER = 30  # hard ceiling per filer
     skip_privileged = {"cli": False, "sso": False}
 
@@ -819,6 +1027,17 @@ def write_status(self, p_filename, all_tenants):
             ransom = security["ransom"]
             av = security["av"]
 
+            current_perf = "CPU: N/A Mem: N/A"
+            max_cpu_value = "N/A"
+            max_mem_value = "N/A"
+            if _budget_ok() and not skip_privileged["sso"]:
+                current_perf, max_cpu_value, max_mem_value = _collect_filer_cpu_memory_metrics(
+                    filer,
+                    info,
+                    timeout_stats=TIMEOUT_STATS,
+                    name=name,
+                )
+
             _append_filer_row(
                 p_filename,
                 [
@@ -850,6 +1069,9 @@ def write_status(self, p_filename, all_tenants):
                     Alerts,
                     time_s,
                     uptime,
+                    current_perf,
+                    max_cpu_value,
+                    max_mem_value,
                     ransom["ongoingIncidents"],
                     ransom["excludedUsersCount"],
                     ransom["blockedUsersCount"],
