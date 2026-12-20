@@ -9,6 +9,7 @@ DEFAULT_DATA_DIR="/var/lib/ctera-monitoring-dashboard/data"
 DEFAULT_LOG_DIR="/var/log/ctera-monitoring-dashboard"
 DEFAULT_SERVICE_USER="ctera-monitoring"
 DEFAULT_BACKUP_ROOT="/opt/monitoring-backup"
+DEFAULT_MAX_BACKUPS=5
 DEFAULT_SERVICE_FILE="/etc/systemd/system/ctera-monitoring-dashboard.service"
 DEFAULT_CRON_FILE="/etc/cron.d/ctera-monitoring-dashboard"
 DEFAULT_UPGRADE_HELPER="/usr/local/sbin/ctera-monitoring-dashboard-upgrade"
@@ -21,6 +22,7 @@ DATA_DIR="${DEFAULT_DATA_DIR}"
 LOG_DIR="${DEFAULT_LOG_DIR}"
 SERVICE_USER="${DEFAULT_SERVICE_USER}"
 BACKUP_ROOT="${DEFAULT_BACKUP_ROOT}"
+MAX_BACKUPS="${DEFAULT_MAX_BACKUPS}"
 SERVICE_FILE="${DEFAULT_SERVICE_FILE}"
 CRON_FILE="${DEFAULT_CRON_FILE}"
 UPGRADE_HELPER="${DEFAULT_UPGRADE_HELPER}"
@@ -52,6 +54,7 @@ Options:
   --log-dir /var/log/ctera-monitoring-dashboard
   --user ctera-monitoring
   --backup-root /opt/monitoring-backup
+  --max-backups 5
   --threshold-strategy merge|replace
   --non-interactive
   -h, --help
@@ -82,6 +85,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --backup-root)
       BACKUP_ROOT="${2:-}"
+      shift 2
+      ;;
+    --max-backups)
+      MAX_BACKUPS="${2:-}"
       shift 2
       ;;
     --threshold-strategy)
@@ -868,6 +875,53 @@ copy_dir_contents() {
   fi
 }
 
+prune_old_product_backups() {
+  local root="$1"
+  local slug="$2"
+  local keep="$3"
+  local -a backups=()
+  local dir removed=0
+
+  if ! [[ "${keep}" =~ ^[0-9]+$ ]]; then
+    keep="${DEFAULT_MAX_BACKUPS}"
+  fi
+  if (( keep < 1 )); then
+    keep=1
+  fi
+  if [[ ! -d "${root}" ]]; then
+    return 0
+  fi
+
+  shopt -s nullglob
+  for dir in "${root}/${slug}-"*; do
+    [[ -d "${dir}" && -f "${dir}/restore.sh" ]] || continue
+    backups+=("${dir}")
+  done
+  shopt -u nullglob
+
+  if (( ${#backups[@]} <= keep )); then
+    return 0
+  fi
+
+  mapfile -t backups < <(
+    for dir in "${backups[@]}"; do
+      if mtime="$(stat -c '%Y' "${dir}" 2>/dev/null)"; then
+        printf '%s\t%s\n' "${mtime}" "${dir}"
+      fi
+    done | sort -t $'\t' -k1,1nr | cut -f2-
+  )
+
+  local i
+  for (( i=keep; i<${#backups[@]}; i++ )); do
+    echo "Removing old backup (${keep} retained): ${backups[$i]}"
+    rm -rf "${backups[$i]}"
+    removed=$((removed + 1))
+  done
+  if (( removed > 0 )); then
+    echo "Pruned ${removed} old backup(s) under ${root} (keeping newest ${keep})."
+  fi
+}
+
 if [[ "${NONINTERACTIVE}" -eq 0 ]]; then
   INSTALL_DIR="$(prompt_value "Current installation directory" "${INSTALL_DIR}")"
   BACKUP_ROOT="$(prompt_value "Backup location" "${BACKUP_ROOT}")"
@@ -1083,6 +1137,7 @@ echo "  sudo journalctl -u ${PRODUCT_SLUG} -n 100 --no-pager"
 EOF
 chmod +x "${BACKUP_DIR}/restore.sh"
 echo "Backup created at ${BACKUP_DIR}"
+prune_old_product_backups "${BACKUP_ROOT}" "${PRODUCT_SLUG}" "${MAX_BACKUPS}"
 
 section "Copying updated application files"
 cp -a "${SCRIPT_DIR}/." "${INSTALL_DIR}/"
