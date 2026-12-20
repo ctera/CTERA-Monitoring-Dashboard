@@ -253,6 +253,8 @@ Example backup path:
 
 The backup includes the previous application files and important runtime paths.
 
+Upgrade keeps only the **5 most recent** backups under that directory (older `ctera-monitoring-dashboard-*` folders with a `restore.sh` are removed automatically). Override with `sudo bash ./upgrade.sh --max-backups 10` if needed.
+
 To restore, run the restore script printed by the upgrade output.
 
 Example:
