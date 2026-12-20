@@ -66,6 +66,9 @@ This document lists what CTERA Monitoring Dashboard collects for each dataset an
 | Alerts | Yes | ge 10 | ge 20 |  |
 | TimeServer | Yes |  |  |  |
 | uptime | Yes |  |  |  |
+| Current Performance | Yes |  |  | SDK `edge.statistics` (/stats) after portal SSO; legacy `proc/perfMonitor` when present. |
+| Max CPU | Yes | ge 80 | ge 95 | Peak from SDK statistics (day interval when available). |
+| Max Memory | Yes | ge 80 | ge 90 | Peak from SDK statistics (day interval when available). |
 
 Source files: `ctera_collect.py, thresholds.yaml`
 

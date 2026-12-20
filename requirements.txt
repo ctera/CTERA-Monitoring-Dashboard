@@ -3,7 +3,7 @@ waitress
 pandas
 pyyaml
 requests
-cterasdk
+cterasdk>=2.20.38
 psycopg2-binary
 paramiko
 openai

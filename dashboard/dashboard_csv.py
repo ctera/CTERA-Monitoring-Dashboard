@@ -554,6 +554,7 @@ DEFAULT_CONF = {
     "csv_path": _data_path("filer.csv"),
     "tenants_csv": _data_path("tenants.csv"),
     "refresh_seconds": 0,
+    "derive_cpu_mem": True,
     "thresholds": {},
     "thresholds_from": {},   # e.g., { path: ../thresholds.yaml }
     "ui": {
@@ -1232,14 +1233,8 @@ def read_csv_headers_and_count(csv_path):
 
 
 EDGE_RETIRED_COLUMNS = frozenset({
-    "Current Performance",
-    "Max CPU",
-    "Max Memory",
     "DB Size",
-    "CPU_Current",
-    "Mem_Current",
-    "CPUUserPct",
-    "MemUsedPct",
+    "CloudSync DB Size",
 })
 
 
@@ -1256,7 +1251,24 @@ def _prune_edge_columns(rows, headers):
 
 
 def derive_fields(rows, headers, cfg):
-    return _prune_edge_columns(rows, headers)
+    rows, headers = _prune_edge_columns(rows, headers)
+    if cfg.get("derive_cpu_mem") and "Current Performance" in headers:
+        cpu_key = "CPU_Current"
+        mem_key = "Mem_Current"
+        if cpu_key not in headers:
+            headers.append(cpu_key)
+        if mem_key not in headers:
+            headers.append(mem_key)
+        pat = re.compile(
+            r"CPU:\s*(N/A|[0-9]+(?:\.[0-9]+)?)%?\s*Mem:\s*(N/A|[0-9]+(?:\.[0-9]+)?)%?",
+            re.I,
+        )
+        for r in rows:
+            perf = (r.get("Current Performance") or "").strip()
+            m = pat.search(perf)
+            r[cpu_key] = m.group(1) if m else "N/A"
+            r[mem_key] = m.group(2) if m else "N/A"
+    return rows, headers
 
 
 def display_cell(header, value):
@@ -9166,7 +9178,7 @@ async function runAISummary(){
     </div>
     <div class="sub">File: <code>{{ csv_path }}</code> &nbsp;•&nbsp; Updated: <span class="sub" data-local-time="{{ csv_mtime }}">{{ csv_mtime or '—' }}</span> {% if refresh_seconds|int>0 %}<span>· auto {{ refresh_seconds|int }}s</span>{% endif %}</div>
 
-    <div class="viz-grid two">
+    <div class="viz-grid">
       <section class="viz-panel">
         <h3>CloudSync Status</h3>
         <div class="bar-list">
@@ -9187,6 +9199,18 @@ async function runAISummary(){
             <span class="bar-label" title="{{ item.label }}">{{ item.label }}</span>
             <span class="bar-track"><span class="bar-fill palette-{{ loop.index0 % 6 }}" style="width:{{ item.pct }}%"></span></span>
             <span class="bar-value">{{ item.value }}</span>
+          </div>
+          {% endfor %}
+        </div>
+      </section>
+      <section class="viz-panel">
+        <h3>Performance Averages</h3>
+        <div class="gauge-grid">
+          {% for gauge in edge_gauges %}
+          <div class="gauge">
+            <div class="gauge-name">{{ gauge.label }}</div>
+            <div class="gauge-value">{{ gauge.value }}%</div>
+            <div class="gauge-track"><div class="gauge-fill {{ gauge.tone }}" style="width:{{ gauge.pct }}%"></div></div>
           </div>
           {% endfor %}
         </div>
@@ -11444,7 +11468,10 @@ def index():
     edge_counts = _count_row_severity(rows, headers, warn_edge)
     edge_status_chart = _with_status_tones(_top_counts(rows, ["CloudSync Status", "Status"], limit=6))
     edge_tenant_chart = _top_counts(rows, ["Tenant"], limit=6)
-    edge_gauges = []
+    edge_gauges = [
+        _gauge("CPU", rows, ["CPU_Current", "CPUUserPct", "Max CPU"]),
+        _gauge("Memory", rows, ["Mem_Current", "MemUsedPct", "Max Memory"]),
+    ]
 
     # PORTAL
     servers_rows, servers_headers = read_csv_rows(cfg["portal"]["servers_csv"])
