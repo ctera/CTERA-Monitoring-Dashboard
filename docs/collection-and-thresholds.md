@@ -66,10 +66,6 @@ This document lists what CTERA Monitoring Dashboard collects for each dataset an
 | Alerts | Yes | ge 10 | ge 20 |  |
 | TimeServer | Yes |  |  |  |
 | uptime | Yes |  |  |  |
-| Current Performance | Yes |  |  | Derived display column containing current CPU and memory together. |
-| Max CPU | Yes | ge 80 | ge 95 |  |
-| Max Memory | Yes | ge 80 | ge 90 |  |
-| DB Size | Yes |  |  | Collected via telnet-enabled shell command against CloudSync.db. |
 
 Source files: `ctera_collect.py, thresholds.yaml`
 

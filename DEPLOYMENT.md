@@ -91,7 +91,7 @@ FEATHERDASH_THRESHOLDS=/opt/monitoring/ctera-monitoring-dashboard/thresholds.yam
 PYTHONUNBUFFERED=1
 ```
 
-Use a read-write global administrator if you want the dashboard to pull everything. A read-only global administrator can still pull everything except filer CloudSync DB size and filer CPU/memory shell metrics.
+Use a **read-only** global administrator for standard portal and Edge filer collection. Edge CPU, memory, and CloudSync DB size columns were removed in 13s (telnet helper retired).
 
 ## One CSV Location
 
