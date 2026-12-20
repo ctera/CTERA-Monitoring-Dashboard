@@ -1237,6 +1237,14 @@ EDGE_RETIRED_COLUMNS = frozenset({
     "CloudSync DB Size",
 })
 
+# Shown together at the right end of the Edge filers grid (derive_cpu_mem).
+EDGE_PERF_TAIL_COLUMNS = (
+    "CPU_Current",
+    "Mem_Current",
+    "Max CPU",
+    "Max Memory",
+)
+
 
 def _prune_edge_columns(rows, headers):
     if not headers:
@@ -1248,6 +1256,24 @@ def _prune_edge_columns(rows, headers):
         for key in EDGE_RETIRED_COLUMNS:
             row.pop(key, None)
     return rows, keep
+
+
+def _group_edge_perf_columns_at_end(rows, headers):
+    """Place Current CPU/Mem + Max CPU/Mem as the last four columns; hide combined Current Performance."""
+    if not headers:
+        return rows, headers
+    tail = [c for c in EDGE_PERF_TAIL_COLUMNS if c in headers]
+    if not tail:
+        return rows, headers
+    hide = {"Current Performance"}
+    rest = [h for h in headers if h not in EDGE_PERF_TAIL_COLUMNS and h not in hide]
+    new_headers = rest + [c for c in EDGE_PERF_TAIL_COLUMNS if c in headers]
+    if new_headers == headers:
+        return rows, headers
+    for row in rows:
+        for key in hide:
+            row.pop(key, None)
+    return rows, new_headers
 
 
 def derive_fields(rows, headers, cfg):
@@ -1266,8 +1292,13 @@ def derive_fields(rows, headers, cfg):
         for r in rows:
             perf = (r.get("Current Performance") or "").strip()
             m = pat.search(perf)
-            r[cpu_key] = m.group(1) if m else "N/A"
-            r[mem_key] = m.group(2) if m else "N/A"
+            r[cpu_key] = format_percent(m.group(1)) if m else "N/A"
+            r[mem_key] = format_percent(m.group(2)) if m else "N/A"
+            if "Max CPU" in headers:
+                r["Max CPU"] = format_percent(r.get("Max CPU"))
+            if "Max Memory" in headers:
+                r["Max Memory"] = format_percent(r.get("Max Memory"))
+        rows, headers = _group_edge_perf_columns_at_end(rows, headers)
     return rows, headers
 
 
@@ -1303,6 +1334,10 @@ def display_cell(header, value):
 
 def display_header(header):
     h = str(header or "").strip().lower()
+    if h == "cpu_current":
+        return "Current CPU"
+    if h == "mem_current":
+        return "Current Memory"
     if h == "elapsedseconds":
         return "Elapsed"
     if h.endswith("seconds"):
@@ -1346,12 +1381,14 @@ def format_percent(value):
     text = str(value or "").strip()
     if not text:
         return value
-    if "%" in text:
+    upper = text.upper()
+    if upper in ("N/A", "NA", "UNSUPPORTED"):
         return text
-    number = _safe_float(value)
+    number = _safe_float(text.replace("%", ""))
     if number is None:
-        return value
-    return f"{number:.1f}%"
+        return text if "%" in text else value
+    compact = f"{number:.2f}".rstrip("0").rstrip(".")
+    return f"{compact}%"
 
 
 def _looks_like_duration_header(header_lower):
@@ -1373,6 +1410,8 @@ def _looks_like_bytes_header(header_lower):
 def _looks_like_percent_header(header_lower):
     if not header_lower:
         return False
+    if header_lower in ("cpu_current", "mem_current", "max cpu", "max memory"):
+        return True
     return (
         header_lower.endswith("pct")
         or header_lower.endswith("percentage")
@@ -3441,9 +3480,30 @@ def _bootstrap_environment_runtime(env_id):
     )
 
 
+def _preserved_runtime_env_lines(runtime_path, keys):
+    """Keep operator-toggled vars when the portal UI rewrites runtime env."""
+    preserved = {}
+    if not runtime_path or not os.path.isfile(runtime_path):
+        return preserved
+    want = set(keys)
+    try:
+        with open(runtime_path, encoding="utf-8") as handle:
+            for line in handle:
+                key, sep, _ = line.partition("=")
+                if sep and key in want:
+                    preserved[key] = line.rstrip("\n")
+    except OSError:
+        pass
+    return preserved
+
+
 def _write_runtime_env_file(env):
     env = dict(env or {})
     runtime_path = os.path.join(_runtime_env_dir(), f"environment-{env['id']}.env")
+    preserved = _preserved_runtime_env_lines(
+        runtime_path,
+        ("CTERA_FILER_JSONEXT_QUERY",),
+    )
     data_dir = _environment_data_dir(env)
     db_dir = _environment_db_dir(env)
     os.makedirs(data_dir, exist_ok=True)
@@ -3499,6 +3559,10 @@ def _write_runtime_env_file(env):
         f"FEATHERDASH_THRESHOLDS={_env_quote_line(os.path.join(PROJECT_DIR, 'thresholds.yaml'))}",
         "PYTHONUNBUFFERED='1'",
     ]
+    if env.get("filer_jsonext_query") in (True, 1, "1", "true", "yes"):
+        lines.append("CTERA_FILER_JSONEXT_QUERY='true'")
+    elif preserved.get("CTERA_FILER_JSONEXT_QUERY"):
+        lines.append(preserved["CTERA_FILER_JSONEXT_QUERY"])
     with open(runtime_path, "w", encoding="utf-8", newline="\n") as handle:
         handle.write("\n".join(lines) + "\n")
     try:
@@ -9235,7 +9299,7 @@ async function runAISummary(){
     <div class="hscroll" id="edgeTopScroll"><div class="hscroll-inner" id="edgeTopInner"></div></div>
     <div class="table-wrap scrollshadow edge-table-shell" id="edgeWrap"><table id="edgeTable">
       <thead>
-        <tr class="edge-header-row">{% for h in headers %}<th title="{{ h }}">{{ h }}</th>{% endfor %}</tr>
+        <tr class="edge-header-row">{% for h in headers %}<th title="{{ h }}">{{ display_header(h) }}</th>{% endfor %}</tr>
         <tr class="edge-filter-row">{% for h in headers %}<th><input type="text" class="edge-col-filter" placeholder="Filter" title="Filter {{ h }}" oninput="onEdgeColumnFilterInput()" aria-label="Filter {{ h }}"></th>{% endfor %}</tr>
       </thead>
       <tbody>
@@ -11469,8 +11533,8 @@ def index():
     edge_status_chart = _with_status_tones(_top_counts(rows, ["CloudSync Status", "Status"], limit=6))
     edge_tenant_chart = _top_counts(rows, ["Tenant"], limit=6)
     edge_gauges = [
-        _gauge("CPU", rows, ["CPU_Current", "CPUUserPct", "Max CPU"]),
-        _gauge("Memory", rows, ["Mem_Current", "MemUsedPct", "Max Memory"]),
+        _gauge("CPU (peak)", rows, ["Max CPU", "CPU_Current", "CPUUserPct"]),
+        _gauge("Memory (peak)", rows, ["Max Memory", "Mem_Current", "MemUsedPct"]),
     ]
 
     # PORTAL

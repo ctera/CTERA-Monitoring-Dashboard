@@ -20,6 +20,7 @@ import json
 import logging
 import os
 import re
+import xml.sax.saxutils as xml_escape
 import socket
 import ssl
 import subprocess
@@ -123,7 +124,7 @@ def _reauth(sess):
         _ensure_asyncio_event_loop()
         verify_ssl = bool(getattr(sess, "_featherdash_verify_ssl", False))
         portal_login(sess, user, password, verify_ssl=verify_ssl)
-        if global_admin:
+        if global_admin and not _filer_jsonext_force_enabled():
             _browse_global_admin_safe(sess)
         logging.info("Re-authenticated.")
         return True
@@ -178,6 +179,523 @@ def _browse_global_admin_safe(sess, *, attempts=3):
     except Exception:
         pass
     return False
+
+
+def _filer_jsonext_force_enabled():
+    """Opt-in: use jsonext device query first (skip classic SDK list). Default is classic-first + fallback."""
+    return os.environ.get("CTERA_FILER_JSONEXT_QUERY", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+
+
+def _filer_jsonext_query_enabled():
+    """Backward-compatible alias for force mode."""
+    return _filer_jsonext_force_enabled()
+
+
+def _ensure_jsonext_admin_session(sess):
+    """Prime x-ctera-token and patch SDK HTTP (React-style admin APIs)."""
+    if getattr(sess, "_featherdash_ctera_token", None):
+        _patch_sdk_http_token(sess)
+        return True
+    if getattr(sess, "_featherdash_opener", None):
+        if _bootstrap_ctera_token_urllib(sess):
+            return True
+    return bool(_ensure_ctera_admin_token(sess))
+
+
+def _admin_api_http(sess):
+    """Return (aiohttp session, event loop, baseurl) for raw admin API calls."""
+    api = getattr(sess, "api", None)
+    if api is None:
+        return None, None, ""
+    raw_wrapper = getattr(api, "_session", None)
+    raw_session = getattr(raw_wrapper, "session", None)
+    raw_loop = getattr(raw_session, "_loop", None)
+    baseurl = getattr(api, "baseurl", "").rstrip("/")
+    if raw_session is None or raw_loop is None or not baseurl:
+        return None, None, ""
+    return raw_session, raw_loop, baseurl
+
+
+def _admin_verify_ssl(sess) -> bool:
+    return bool(getattr(sess, "_featherdash_verify_ssl", False))
+
+
+_ADMIN_GET_MULTI_XML = (
+    '<obj ><att id="type"><val>db</val></att><att id="name"><val>get-multi</val></att>'
+    '<att id="param"><list><val>/currentSession</val><val>/version</val><val>/userType</val>'
+    "<val>/currentPortal</val><val>/general</val></list></att></obj>"
+)
+
+
+def _store_ctera_token(sess, headers):
+    if not headers:
+        return
+    token = headers.get("x-ctera-token") or headers.get("X-Ctera-Token")
+    if token:
+        sess._featherdash_ctera_token = str(token).strip()
+
+
+def _patch_sdk_http_token(sess):
+    """cterasdk does not send x-ctera-token; React admin (8.4) requires it on all API calls."""
+    token = getattr(sess, "_featherdash_ctera_token", None)
+    if not token:
+        return
+    raw_session, _, _ = _admin_api_http(sess)
+    if raw_session is None or getattr(raw_session, "_featherdash_token_patched", False):
+        return
+    orig_request = raw_session._request
+
+    async def _request_with_token(method, url, **kwargs):
+        headers = dict(kwargs.get("headers") or {})
+        headers["x-ctera-token"] = token
+        kwargs["headers"] = headers
+        response = await orig_request(method, url, **kwargs)
+        _store_ctera_token(sess, response.headers)
+        return response
+
+    raw_session._request = _request_with_token
+    raw_session._featherdash_token_patched = True
+    logging.debug("Patched SDK aiohttp session to send x-ctera-token.")
+
+
+def _urllib_admin_jsonext(sess, method, path, body=None):
+    """Use the same urllib cookie jar as j_security_check (matches browser session)."""
+    import urllib.error
+    import urllib.request
+
+    opener = getattr(sess, "_featherdash_opener", None)
+    base = getattr(sess, "_featherdash_base", None)
+    if not opener or not base:
+        return None
+    if path in (None, "", "/"):
+        url = f"{base}api?format=jsonext"
+    else:
+        sub = path if str(path).startswith("/") else f"/{path}"
+        url = f"{base}api{sub}?format=jsonext"
+    headers = {"Content-Type": "text/xml; charset=UTF-8", "Accept": "*/*"}
+    token = getattr(sess, "_featherdash_ctera_token", None)
+    if token:
+        headers["x-ctera-token"] = token
+    data = body.encode("utf-8") if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method.upper(), headers=headers)
+    try:
+        with opener.open(req, timeout=90) as resp:
+            _store_ctera_token(sess, resp.headers)
+            return resp.read().decode(errors="replace")
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode(errors="replace") if e.fp else ""
+        raise RuntimeError(f"HTTP {e.code} {url}: {err_body[:240]}") from e
+
+
+def _bootstrap_ctera_token_urllib(sess):
+    """Obtain x-ctera-token after j_security_check (React admin 8.4).
+
+    Browser issues GET .../reports/portalsStatisticsReport?format=jsonext first;
+    response headers include x-ctera-token even when the request had no token.
+    """
+    import urllib.request
+
+    opener = getattr(sess, "_featherdash_opener", None)
+    base = getattr(sess, "_featherdash_base", None)
+    if not opener or not base:
+        return None
+    host = (getattr(sess, "host", None) and sess.host()) or ""
+    if not host and base.startswith("https://"):
+        host = base.split("/")[2]
+    if getattr(sess, "_featherdash_ctera_token", None):
+        return sess._featherdash_ctera_token
+    token_urls = [
+        f"https://{host}/admin/api/reports/portalsStatisticsReport?format=jsonext",
+        f"https://{host}/admin/api/currentTime?format=jsonext",
+    ]
+    for url in token_urls:
+        if getattr(sess, "_featherdash_ctera_token", None):
+            break
+        try:
+            req = urllib.request.Request(url, headers={"Accept": "*/*"})
+            with opener.open(req, timeout=30) as resp:
+                _store_ctera_token(sess, resp.headers)
+        except Exception as exc:
+            logging.debug("Token priming GET %s failed: %s", url, exc)
+    if getattr(sess, "_featherdash_ctera_token", None):
+        logging.info("Primed x-ctera-token via admin jsonext GET.")
+        _patch_sdk_http_token(sess)
+        try:
+            _urllib_admin_jsonext(sess, "POST", "", _ADMIN_GET_MULTI_XML)
+        except Exception as exc:
+            logging.debug("get-multi after token prime failed (non-fatal): %s", exc)
+        return sess._featherdash_ctera_token
+    logging.warning("Could not obtain x-ctera-token from admin jsonext GET priming.")
+    return None
+
+
+def _ensure_ctera_admin_token(sess):
+    """React admin requires x-ctera-token on API calls (see browser HAR)."""
+    token = getattr(sess, "_featherdash_ctera_token", None)
+    if token:
+        return token
+    if getattr(sess, "_featherdash_opener", None):
+        token = _bootstrap_ctera_token_urllib(sess)
+        if token:
+            return token
+    raw_session, raw_loop, baseurl = _admin_api_http(sess)
+    if raw_session is None:
+        return None
+    ssl_ctx = None if _admin_verify_ssl(sess) else False
+    url = f"{baseurl}?format=jsonext"
+    headers = {"Content-Type": "text/xml; charset=UTF-8", "Accept": "*/*"}
+
+    async def _bootstrap():
+        async with raw_session.post(
+            url,
+            data=_ADMIN_GET_MULTI_XML.encode("utf-8"),
+            headers=headers,
+            ssl=ssl_ctx,
+        ) as response:
+            _store_ctera_token(sess, response.headers)
+            text = await response.text()
+            if response.status >= 400:
+                raise RuntimeError(f"HTTP {response.status} {url}: {text[:240]}")
+            return text
+
+    try:
+        raw_loop.run_until_complete(_bootstrap())
+    except Exception as exc:
+        logging.warning("Admin API token bootstrap (get-multi) failed: %s", exc)
+    return getattr(sess, "_featherdash_ctera_token", None)
+
+
+def _admin_jsonext_request(sess, method, path, body=None):
+    """Call /admin/api/...?format=jsonext with UI-style XML bodies when needed."""
+    if getattr(sess, "_featherdash_opener", None):
+        _ensure_ctera_admin_token(sess)
+        try:
+            text = _urllib_admin_jsonext(sess, method, path, body)
+            if text is not None:
+                if not (text or "").strip():
+                    return {}
+                try:
+                    return json.loads(text)
+                except json.JSONDecodeError:
+                    return {"raw": text}
+        except Exception as exc:
+            logging.debug("urllib jsonext %s %s failed: %s", method, path, exc)
+            raise
+    _ensure_ctera_admin_token(sess)
+    raw_session, raw_loop, baseurl = _admin_api_http(sess)
+    if raw_session is None:
+        raise RuntimeError("admin API HTTP session unavailable")
+    url = f"{baseurl}{path}"
+    if "format=" not in url:
+        sep = "&" if "?" in url else "?"
+        url = f"{url}{sep}format=jsonext"
+    headers = {"Content-Type": "text/xml; charset=UTF-8", "Accept": "*/*"}
+    token = getattr(sess, "_featherdash_ctera_token", None)
+    if token:
+        headers["x-ctera-token"] = token
+    ssl_ctx = None if _admin_verify_ssl(sess) else False
+    data = body.encode("utf-8") if body is not None else None
+    m = method.upper()
+
+    async def _call():
+        async with raw_session.request(m, url, data=data, headers=headers, ssl=ssl_ctx) as response:
+            _store_ctera_token(sess, response.headers)
+            _patch_sdk_http_token(sess)
+            text = await response.text()
+            if response.status >= 400:
+                raise RuntimeError(f"HTTP {response.status} {url}: {text[:240]}")
+            return text
+
+    text = raw_loop.run_until_complete(_call())
+    if not (text or "").strip():
+        return {}
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return {"raw": text}
+
+
+def _api_get_current_portal(sess):
+    try:
+        value = sess.api.get("/currentPortal")
+        if value is None:
+            return ""
+        return str(value).strip()
+    except Exception:
+        return ""
+
+
+def _put_current_portal_xml(sess, portal_name):
+    """Match admin UI: PUT currentPortal?format=jsonext with <val>tenant</val>."""
+    safe = xml_escape.escape(str(portal_name or ""), {'"': '&quot;', "'": '&apos;'})
+    body = f"<val>{safe}</val>"
+    _admin_jsonext_request(sess, "PUT", "/currentPortal", body)
+    try:
+        sess.session().update_current_tenant(portal_name)
+    except Exception:
+        pass
+
+
+def _devices_db_query_xml(*, all_portals=False, count_limit=500):
+    all_p = '<att id="allPortals"><val>true</val></att>' if all_portals else ""
+    return (
+        '<obj ><att id="type"><val>db</val></att><att id="name"><val>query</val></att>'
+        '<att id="param"><obj class="QueryParams">'
+        f'<att id="startFrom"><val>0</val></att><att id="countLimit"><val>{int(count_limit)}</val></att>'
+        '<att id="sortBy"></att><att id="includeDeleted"><val>false</val></att>'
+        '<att id="dereference"><list><val>ManagedDevice.owner</val><val>ManagedDevice.backup</val>'
+        "</list></att>"
+        f'<att id="ownedBy"></att>{all_p}</obj></att></obj>'
+    )
+
+
+def _connected_from_device_json(rec):
+    if not isinstance(rec, dict):
+        return False
+    dcs = rec.get("deviceConnectionStatus")
+    if isinstance(dcs, dict):
+        val = dcs.get("connected")
+        if isinstance(val, str):
+            return val.strip().lower() == "true"
+        return bool(val)
+    return False
+
+
+def _bind_filer_device(sess, rec):
+    """Resolve SDK device from jsonext query row; stamp _md_connected from portal."""
+    name = str((rec or {}).get("name") or "").strip()
+    if not name:
+        return None
+    tenant = _parse_portal_name((rec or {}).get("portal"))
+    connected = _connected_from_device_json(rec)
+    try:
+        if tenant:
+            dev = sess.devices.device(name, tenant)
+        else:
+            dev = sess.devices.device(name)
+        dev._md_connected = connected
+        return dev
+    except Exception as exc:
+        logging.debug("SDK device(%s, %s) bind failed: %s", name, tenant or "?", exc)
+        from types import SimpleNamespace
+
+        portal_attr = tenant or "Unknown"
+        stub = SimpleNamespace(
+            name=name,
+            portal=portal_attr,
+            deviceConnectionStatus=SimpleNamespace(connected=connected),
+            _md_connected=connected,
+            _jsonext_stub=True,
+            _jsonext_ref=(rec or {}).get("baseObjectRef"),
+        )
+        return stub
+
+
+def _resolve_filer_sdk_handle(sess, filer):
+    """jsonext discovery may return a stub; upgrade to SDK device for metrics/API."""
+    if not getattr(filer, "_jsonext_stub", False):
+        return filer
+    name = getattr(filer, "name", None)
+    tenant = getattr(filer, "portal", None)
+    tenant_name = tenant if isinstance(tenant, str) else _parse_portal_name(tenant)
+    _ensure_jsonext_admin_session(sess)
+    candidates = []
+    if tenant_name:
+        candidates.append(lambda: get_filer(sess, device=name, tenant=tenant_name))
+        candidates.append(
+            lambda: (
+                _browse_tenant_for_filers(sess, tenant_name) or sess.devices.device(name)
+            )
+        )
+    candidates.append(lambda: get_filer(sess, device=name))
+    candidates.append(lambda: sess.devices.device(name))
+    for pick in candidates:
+        try:
+            dev = pick()
+            if dev:
+                dev._md_connected = getattr(filer, "_md_connected", _filer_is_connected(dev))
+                return dev
+        except Exception as exc:
+            logging.debug("SDK device resolve attempt for %s: %s", name, exc)
+    logging.warning(
+        "Could not resolve SDK device handle for %s (tenant=%s) after jsonext discovery",
+        name,
+        tenant_name or "?",
+    )
+    return filer
+
+
+def _list_filers_via_jsonext_query(sess, *, all_portals=False):
+    """Admin UI device list (POST /devices db query). Used when SDK list returns 500."""
+    xml_body = _devices_db_query_xml(all_portals=all_portals)
+    logging.info(
+        "Listing filers via jsonext POST /devices (allPortals=%s)",
+        all_portals,
+    )
+    payload = _admin_jsonext_request(sess, "POST", "/devices", xml_body)
+    rows = _extract_query_objects(payload)
+    out = []
+    for rec in rows:
+        dev = _bind_filer_device(sess, rec)
+        if dev is not None:
+            out.append(dev)
+    logging.info("jsonext device query returned %s filer(s)", len(out))
+    return out
+
+
+def _prepare_filer_discovery_session(sess, all_tenants, *, jsonext_mode=False):
+    if not all_tenants:
+        return
+    if jsonext_mode or _filer_jsonext_force_enabled():
+        current = _api_get_current_portal(sess)
+        if current and current.lower() not in ("administration", ""):
+            logging.info(
+                "jsonext filer discovery: using currentPortal=%s (skip browse_global_admin)",
+                current,
+            )
+            return
+    _browse_global_admin_safe(sess)
+
+
+def _tenant_names_from_csv():
+    """Fallback tenant list when SDK portals.tenants() fails (React admin labs)."""
+    data_dir = str(os.environ.get("FEATHERDASH_DATA_DIR") or "").strip()
+    if not data_dir:
+        return []
+    path = os.path.join(data_dir, "tenants.csv")
+    if not os.path.isfile(path):
+        return []
+    names = []
+    try:
+        with open(path, newline="", encoding="utf-8-sig") as f:
+            for row in csv.DictReader(f):
+                name = str(row.get("name") or row.get("Name") or "").strip()
+                if name:
+                    names.append(name)
+    except Exception as exc:
+        logging.debug("Could not read tenants.csv: %s", exc)
+    return names
+
+
+def _browse_tenant_for_filers(sess, tenant_name, *, use_jsonext=False):
+    if use_jsonext or _filer_jsonext_force_enabled():
+        current = _api_get_current_portal(sess)
+        if current and current == tenant_name:
+            return
+        _ensure_jsonext_admin_session(sess)
+        _put_current_portal_xml(sess, tenant_name)
+    else:
+        sess.portals.browse(tenant_name)
+
+
+def _try_classic_filers_all_portals(sess):
+    try:
+        filers = _with_reauth(
+            sess,
+            lambda: list(
+                sess.devices.filers(
+                    include=FILER_DISCOVERY_INCLUDE,
+                    allPortals=True,
+                )
+            ),
+            retries=3,
+            label="list_filers_allPortals",
+        )
+        return filers or [], None
+    except Exception as exc:
+        return None, exc
+
+
+def _try_jsonext_filers_all_portals(sess):
+    found = []
+    for all_p, label in ((True, "allPortals"), (False, "currentPortal")):
+        if found:
+            break
+        try:
+            batch = _with_reauth(
+                sess,
+                lambda ap=all_p: _list_filers_via_jsonext_query(sess, all_portals=ap),
+                retries=2,
+                label=f"list_filers_jsonext_{label}",
+            )
+            if batch:
+                found = batch
+        except Exception as jsonext_err:
+            logging.warning(
+                "jsonext filer list (%s) failed (%s)",
+                label,
+                _format_collect_error(jsonext_err),
+            )
+    return found
+
+
+def _discover_filers_per_tenant(sess, *, use_jsonext):
+    discovered = []
+    tenants = []
+    try:
+        tenants = _with_reauth(
+            sess,
+            lambda: list(sess.portals.tenants()),
+            retries=2,
+            label="list_tenants",
+        )
+    except Exception as tenants_err:
+        logging.warning(
+            "portals.tenants() failed (%s); using tenants.csv / currentPortal",
+            _format_collect_error(tenants_err),
+        )
+        from types import SimpleNamespace
+
+        names = _tenant_names_from_csv()
+        current = _api_get_current_portal(sess)
+        if current and current not in names:
+            names.insert(0, current)
+        if not names and current:
+            names = [current]
+        tenants = [SimpleNamespace(name=n) for n in names]
+    for t in tenants:
+        tenant_name = getattr(t, "name", "")
+        try:
+            _with_reauth(
+                sess,
+                lambda tn=tenant_name: _browse_tenant_for_filers(
+                    sess, tn, use_jsonext=use_jsonext
+                ),
+                retries=2,
+                label=f"browse_tenant:{tenant_name}",
+            )
+            if use_jsonext or _filer_jsonext_force_enabled():
+                tenant_filers = _list_filers_via_jsonext_query(sess, all_portals=False)
+            else:
+                tenant_filers = _with_reauth(
+                    sess,
+                    lambda: list(sess.devices.filers(include=FILER_DISCOVERY_INCLUDE)),
+                    retries=2,
+                    label=f"list_filers:{tenant_name}",
+                )
+            batch = _annotate_filers(tenant_filers)
+            discovered.extend(batch)
+            conn_n = sum(1 for f in batch if getattr(f, "_md_connected", False))
+            logging.info(
+                "Tenant %s: collected %s filers (%s connected, %s offline)",
+                tenant_name,
+                len(batch),
+                conn_n,
+                len(batch) - conn_n,
+            )
+        except Exception as tenant_error:
+            logging.warning(
+                "Skipping tenant %s during filer discovery: %s",
+                tenant_name or "Unknown",
+                tenant_error,
+            )
+            _reauth(sess)
+            continue
+    return discovered
 
 
 def _discover_filers_with_retry(sess, all_tenants, *, attempts=3):
@@ -279,6 +797,9 @@ def _annotate_filers(filers):
     """Keep all filers (online + offline); stamp connection flag for write_status."""
     out = []
     for f in (filers or []):
+        if getattr(f, "_md_connected", None) is not None:
+            out.append(f)
+            continue
         try:
             f._md_connected = _filer_is_connected(f)
         except Exception:
@@ -303,70 +824,61 @@ def get_filers(self, all_tenants=False, tenant=None):
     try:
         discovered = []
         if all_tenants:
-            # Prefer allPortals=True so we do not depend on PUT /currentPortal ''
-            # (some portals return HTTP 500 for that SDK browse_global_admin call).
-            _browse_global_admin_safe(self)
             logging.info("Getting all Filers (allPortals=True, including offline)")
-            try:
-                all_filers = _with_reauth(
-                    self,
-                    lambda: list(
-                        self.devices.filers(
-                            include=FILER_DISCOVERY_INCLUDE,
-                            allPortals=True,
-                        )
-                    ),
-                    retries=3,
-                    label="list_filers_allPortals",
-                )
-                discovered.extend(_annotate_filers(all_filers))
-            except Exception as all_portals_err:
-                logging.warning(
-                    "allPortals filer list failed (%s); falling back to per-tenant discovery",
-                    _format_collect_error(all_portals_err),
-                )
-                _browse_global_admin_safe(self)
-                tenants = _with_reauth(
-                    self, lambda: list(self.portals.tenants()), retries=2, label="list_tenants"
-                )
-                for t in tenants:
-                    tenant_name = getattr(t, "name", "")
-                    try:
-                        _with_reauth(
-                            self,
-                            lambda tn=tenant_name: self.portals.browse(tn),
-                            retries=2,
-                            label=f"browse_tenant:{tenant_name}",
-                        )
-                        tenant_filers = _with_reauth(
-                            self,
-                            lambda: list(
-                                self.devices.filers(include=FILER_DISCOVERY_INCLUDE)
-                            ),
-                            retries=2,
-                            label=f"list_filers:{tenant_name}",
-                        )
-                        batch = _annotate_filers(tenant_filers)
-                        discovered.extend(batch)
-                        conn_n = sum(1 for f in batch if getattr(f, "_md_connected", False))
-                        logging.info(
-                            "Tenant %s: collected %s filers (%s connected, %s offline)",
-                            tenant_name,
-                            len(batch),
-                            conn_n,
-                            len(batch) - conn_n,
-                        )
-                    except Exception as tenant_error:
+            force_jsonext = _filer_jsonext_force_enabled()
+            use_jsonext = force_jsonext
+            all_filers = []
+            classic_err = None
+
+            if force_jsonext:
+                _prepare_filer_discovery_session(self, True, jsonext_mode=True)
+                _ensure_jsonext_admin_session(self)
+                all_filers = _try_jsonext_filers_all_portals(self)
+            else:
+                _prepare_filer_discovery_session(self, True, jsonext_mode=False)
+                classic_result, classic_err = _try_classic_filers_all_portals(self)
+                if classic_result is not None:
+                    all_filers = classic_result
+                if not all_filers:
+                    if classic_err is not None:
                         logging.warning(
-                            "Skipping tenant %s during filer discovery: %s",
-                            tenant_name or "Unknown",
-                            tenant_error,
+                            "Classic allPortals filer list failed (%s); trying jsonext fallback.",
+                            _format_collect_error(classic_err),
                         )
-                        _reauth(self)
-                        continue
+                    else:
+                        logging.info(
+                            "Classic allPortals filer list returned no filers; trying jsonext fallback."
+                        )
+                    use_jsonext = True
+                    _prepare_filer_discovery_session(self, True, jsonext_mode=True)
+                    _ensure_jsonext_admin_session(self)
+                    all_filers = _try_jsonext_filers_all_portals(self)
+
+            if all_filers:
+                discovered.extend(_annotate_filers(all_filers))
+            else:
+                logging.warning(
+                    "allPortals filer list empty; falling back to per-tenant discovery"
+                )
+                if not use_jsonext:
+                    _browse_global_admin_safe(self)
+                elif not _ensure_jsonext_admin_session(self):
+                    logging.warning(
+                        "jsonext per-tenant discovery may fail: could not prime x-ctera-token"
+                    )
+                discovered.extend(
+                    _discover_filers_per_tenant(
+                        self, use_jsonext=use_jsonext or force_jsonext
+                    )
+                )
         elif tenant is not None:
             logging.info("Getting all Filers for tenant %s (including offline)", tenant)
-            _with_reauth(self, lambda: self.portals.browse(tenant), retries=2, label=f"browse_tenant:{tenant}")
+            _with_reauth(
+                self,
+                lambda: _browse_tenant_for_filers(self, tenant),
+                retries=2,
+                label=f"browse_tenant:{tenant}",
+            )
             tenant_filers = _with_reauth(
                 self,
                 lambda: list(self.devices.filers(include=FILER_DISCOVERY_INCLUDE)),
@@ -527,6 +1039,61 @@ def _plausible_util_pct(value):
     return val
 
 
+def _stats_data_rows(obj):
+    """Rows from edge /stats payload (`data` is a list of per-bucket arrays)."""
+    if obj is None:
+        return []
+    data = obj.get("data") if isinstance(obj, dict) else getattr(obj, "data", None)
+    if not data:
+        return []
+    rows = []
+    for item in data:
+        if item is None:
+            continue
+        try:
+            row = list(item)
+        except TypeError:
+            continue
+        if not row or all(x is None for x in row):
+            continue
+        rows.append(row)
+    return rows
+
+
+def _cpu_pct_from_stats_row(row):
+    """CTERA CPU buckets: indices 3/4 are user + system utilization (%)."""
+    if not row or len(row) < 5:
+        return None
+    user = _coerce_stat_float(row[3])
+    sys = _coerce_stat_float(row[4])
+    if user is None and sys is None:
+        return None
+    total = (user or 0.0) + (sys or 0.0)
+    if total <= 0:
+        return None
+    if total <= 1.0:
+        total *= 100.0
+    return _plausible_util_pct(total)
+
+
+def _mem_pct_from_stats_row(row):
+    """CTERA memory buckets: index 0 is used memory (%)."""
+    if not row:
+        return None
+    return _plausible_util_pct(_coerce_stat_float(row[0]))
+
+
+def _structured_stats_util_series(obj, metric):
+    rows = _stats_data_rows(obj)
+    out = []
+    parser = _cpu_pct_from_stats_row if metric == "cpu" else _mem_pct_from_stats_row
+    for row in rows:
+        val = parser(row)
+        if val is not None:
+            out.append(val)
+    return out
+
+
 def _stats_numeric_series(obj):
     """Collect numeric points from an SDK /stats payload (shape varies by firmware)."""
     values = []
@@ -591,23 +1158,26 @@ def _stats_peak_value(obj):
     return max(series) if series else None
 
 
-def _display_pct(value):
-    text = str(value or "").strip()
-    if not text or text.upper() == "N/A":
-        return "N/A"
-    if text.lower() == "unsupported":
-        return "Unsupported"
-    val = _coerce_stat_float(text)
+def _format_util_pct(value):
+    """Human-readable utilization: up to 2 decimal places + % suffix."""
+    val = _coerce_stat_float(value)
     if val is None:
+        text = str(value or "").strip()
+        if not text or text.upper() == "N/A":
+            return "N/A"
+        if text.lower() == "unsupported":
+            return "Unsupported"
         return text if "%" in text else f"{text}%"
-    return f"{val:g}%"
+    compact = f"{val:.2f}".rstrip("0").rstrip(".")
+    return f"{compact}%"
+
+
+def _display_pct(value):
+    return _format_util_pct(value)
 
 
 def _format_max_pct(value):
-    val = _coerce_stat_float(value)
-    if val is None:
-        return "N/A"
-    return f"{val:g}%"
+    return _format_util_pct(value)
 
 
 def _legacy_perf_monitor_metrics(info):
@@ -656,14 +1226,22 @@ def _sdk_statistics_metrics(portal_sess, filer, timeout_sec, label):
         mem_hour = stats.memory(EdgeStatsInterval.Hour)
         cpu_day = stats.cpu(EdgeStatsInterval.Day)
         mem_day = stats.memory(EdgeStatsInterval.Day)
-        curr_cpu = _stats_last_value(cpu_hour)
-        curr_mem = _stats_last_value(mem_hour)
-        max_cpu = _stats_peak_value(cpu_day)
+        cpu_h = _structured_stats_util_series(cpu_hour, "cpu")
+        mem_h = _structured_stats_util_series(mem_hour, "memory")
+        cpu_d = _structured_stats_util_series(cpu_day, "cpu")
+        mem_d = _structured_stats_util_series(mem_day, "memory")
+        curr_cpu = cpu_h[-1] if cpu_h else _stats_last_value(cpu_hour)
+        curr_mem = mem_h[-1] if mem_h else _stats_last_value(mem_hour)
+        max_cpu = max(cpu_d) if cpu_d else None
+        if max_cpu is None and cpu_h:
+            max_cpu = max(cpu_h)
         if max_cpu is None:
-            max_cpu = _stats_peak_value(cpu_hour)
-        max_mem = _stats_peak_value(mem_day)
+            max_cpu = _stats_peak_value(cpu_day) or _stats_peak_value(cpu_hour)
+        max_mem = max(mem_d) if mem_d else None
+        if max_mem is None and mem_h:
+            max_mem = max(mem_h)
         if max_mem is None:
-            max_mem = _stats_peak_value(mem_hour)
+            max_mem = _stats_peak_value(mem_day) or _stats_peak_value(mem_hour)
         return curr_cpu, curr_mem, max_cpu, max_mem
 
     try:
@@ -687,18 +1265,32 @@ def _sdk_statistics_metrics(portal_sess, filer, timeout_sec, label):
 
 
 def _collect_filer_cpu_memory_metrics(portal_sess, filer, info, *, timeout_stats, name):
-    curr_cpu, curr_mem, max_cpu, max_mem = _legacy_perf_monitor_metrics(info)
+    legacy_cpu, legacy_mem, legacy_max_cpu, legacy_max_mem = _legacy_perf_monitor_metrics(info)
     sdk_curr_cpu, sdk_curr_mem, sdk_max_cpu, sdk_max_mem = _sdk_statistics_metrics(
         portal_sess, filer, timeout_stats, name
     )
-    if curr_cpu in ("N/A", "", None) and sdk_curr_cpu is not None:
+    # Prefer edge /stats for current + peaks on modern firmware. proc/perfMonitor.current
+    # is a single coarse snapshot and often shows the same low % across many idle edges.
+    curr_cpu = legacy_cpu
+    curr_mem = legacy_mem
+    if sdk_curr_cpu is not None:
         curr_cpu = sdk_curr_cpu
-    if curr_mem in ("N/A", "", None) and sdk_curr_mem is not None:
+    elif curr_cpu in ("N/A", "", None):
+        curr_cpu = legacy_cpu
+    if sdk_curr_mem is not None:
         curr_mem = sdk_curr_mem
-    if max_cpu == "N/A" and sdk_max_cpu is not None:
+    elif curr_mem in ("N/A", "", None):
+        curr_mem = legacy_mem
+    max_cpu = legacy_max_cpu
+    max_mem = legacy_max_mem
+    if sdk_max_cpu is not None:
         max_cpu = _format_max_pct(sdk_max_cpu)
-    if max_mem == "N/A" and sdk_max_mem is not None:
+    elif max_cpu == "N/A" and legacy_max_cpu != "N/A":
+        max_cpu = legacy_max_cpu
+    if sdk_max_mem is not None:
         max_mem = _format_max_pct(sdk_max_mem)
+    elif max_mem == "N/A" and legacy_max_mem != "N/A":
+        max_mem = legacy_max_mem
     current_perf = f"CPU: {_display_pct(curr_cpu)} Mem: {_display_pct(curr_mem)}"
     logging.info(
         "Filer perf for %s: %s max_cpu=%s max_mem=%s",
@@ -909,12 +1501,15 @@ def write_status(self, p_filename, all_tenants):
     filer_queue = [(filer, 0) for filer in discovered]
     while filer_queue:
         filer, attempt = filer_queue.pop(0)
+        filer = _resolve_filer_sdk_handle(self, filer)
         name = getattr(filer, "name", "?")
         connected = bool(getattr(filer, "_md_connected", _filer_is_connected(filer)))
         try:
             tenant = getattr(filer, "portal", None) or "Unknown"
         except Exception:
             tenant = "Unknown"
+        if not isinstance(tenant, str):
+            tenant = _parse_portal_name(tenant) or getattr(tenant, "name", "Unknown")
 
         # Offline on portal: keep row, do not call live APIs (they fail offline).
         if not connected:
@@ -1657,6 +2252,11 @@ def _extract_query_objects(payload):
         except Exception:
             return []
     if isinstance(payload, dict):
+        qr = payload.get("queryResult")
+        if isinstance(qr, dict):
+            objs = qr.get("objects")
+            if isinstance(objs, list):
+                return objs
         objs = payload.get("objects")
         return objs if isinstance(objs, list) else []
     objs = getattr(payload, "objects", None)
@@ -2336,6 +2936,10 @@ def portal_login(sess, username, password, verify_ssl=False):
     local GA password. The admin UI posts to j_security_check after /admin/bypass.
     """
     opener, jar, base = accept_portal_consent(sess, verify_ssl=verify_ssl)
+    sess._featherdash_opener = opener
+    sess._featherdash_jar = jar
+    sess._featherdash_base = base
+    sess._featherdash_ctera_token = None
 
     final_url, code, headers = _local_security_check_login(opener, jar, base, username, password)
     logging.info("j_security_check -> HTTP %s final=%s", code, final_url)
@@ -2354,10 +2958,38 @@ def portal_login(sess, username, password, verify_ssl=False):
         final_url, code, headers = _local_security_check_login(opener, jar, base, username, password)
         logging.info("j_security_check retry -> HTTP %s final=%s", code, final_url)
 
+    if final_url and "maxSessionsReached=true" in str(final_url):
+        logging.error(
+            "Portal rejected login (maxSessionsReached). Close other admin UI sessions for %s and retry.",
+            getattr(sess, "host", lambda: "?")() if callable(getattr(sess, "host", None)) else sess,
+        )
+        raise RuntimeError("Portal login failed: maxSessionsReached")
+
     try:
         _apply_jar_session_to_sdk(sess, jar)
+        if _filer_jsonext_force_enabled():
+            _ensure_jsonext_admin_session(sess)
         return
     except Exception as bind_exc:
+        cookies = {c.name: c.value for c in jar}
+        if _filer_jsonext_force_enabled() or cookies.get("JSESSIONID"):
+            if cookies.get("JSESSIONID"):
+                logging.info(
+                    "Continuing jsonext login with JSESSIONID after bind issue (%s).",
+                    bind_exc,
+                )
+                try:
+                    sess.default.cookie_jar.update_cookies(cookies, sess.default.baseurl)
+                except Exception:
+                    pass
+                if hasattr(sess, "set_session_id"):
+                    try:
+                        sess.set_session_id(cookies["JSESSIONID"])
+                    except Exception:
+                        pass
+                _ensure_jsonext_admin_session(sess)
+                if getattr(sess, "_featherdash_ctera_token", None):
+                    return
         logging.info("Could not bind j_security_check session (%s); falling back to SDK login.", bind_exc)
 
     try:
@@ -2439,7 +3071,11 @@ def main():
         sess._featherdash_verify_ssl = bool(args.verify_ssl)
 
         if args.mode == "filers":
-            if args.global_admin and args.all_tenants:
+            if (
+                args.global_admin
+                and args.all_tenants
+                and not _filer_jsonext_force_enabled()
+            ):
                 _browse_global_admin_safe(sess)
             elif args.global_admin and args.tenant and not args.all_tenants:
                 sess.portals.browse(args.tenant)
