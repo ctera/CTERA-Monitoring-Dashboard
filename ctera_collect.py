@@ -1437,11 +1437,31 @@ def write_status(self, p_filename, all_tenants):
             return "Not Applicable"
         except Exception as e:
             if _is_device_command_error(e):
-                skip_privileged["cli"] = True
-                logging.info(
-                    "CLI/device-cmd unavailable for this account (%s); skipping remaining CLI commands this run",
-                    _format_collect_error(e),
+                err = _format_collect_error(e).lower()
+                # HTTP 500 / session churn is per-device or transient — do not kill CLI for every filer.
+                transient = any(
+                    tok in err
+                    for tok in (
+                        "session expired",
+                        "internalservererror",
+                        "code=500",
+                        "code=401",
+                        "code=504",
+                        "unauthorized",
+                    )
                 )
+                if transient:
+                    logging.warning(
+                        "CLI failed for %s (%s); continuing other filers",
+                        getattr(filer, "name", "?"),
+                        _format_collect_error(e),
+                    )
+                else:
+                    skip_privileged["cli"] = True
+                    logging.info(
+                        "CLI/device-cmd unavailable for this account (%s); skipping remaining CLI commands this run",
+                        _format_collect_error(e),
+                    )
             else:
                 logging.debug("CLI command failed for %s: %s, error: %s", getattr(filer, "name", "?"), cmd, e)
             return "Not Applicable"
@@ -2971,8 +2991,10 @@ def portal_login(sess, username, password, verify_ssl=False):
             _ensure_jsonext_admin_session(sess)
         return
     except Exception as bind_exc:
-        cookies = {c.name: c.value for c in jar}
-        if _filer_jsonext_force_enabled() or cookies.get("JSESSIONID"):
+        # Lab/React-admin only: token+jsonext without SDK bind. Production portals (KBRA, Eaton, …)
+        # need a full SDK session for devicecmd/CLI — always fall through to sess.login() below.
+        if _filer_jsonext_force_enabled():
+            cookies = {c.name: c.value for c in jar}
             if cookies.get("JSESSIONID"):
                 logging.info(
                     "Continuing jsonext login with JSESSIONID after bind issue (%s).",
