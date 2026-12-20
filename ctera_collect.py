@@ -240,26 +240,33 @@ def _store_ctera_token(sess, headers):
 
 
 def _patch_sdk_http_token(sess):
-    """cterasdk does not send x-ctera-token; React admin (8.4) requires it on all API calls."""
-    token = getattr(sess, "_featherdash_ctera_token", None)
-    if not token:
+    """cterasdk does not send x-ctera-token; React admin (8.4) requires it on all API calls.
+
+    Read the token from the session on every request. A closed-over value goes stale
+    after re-auth, and devicecmd then 500s with the old header.
+    """
+    if not getattr(sess, "_featherdash_ctera_token", None):
         return
     raw_session, _, _ = _admin_api_http(sess)
-    if raw_session is None or getattr(raw_session, "_featherdash_token_patched", False):
+    if raw_session is None:
+        return
+    if getattr(raw_session, "_featherdash_token_wrapper", None) is getattr(raw_session, "_request", None):
         return
     orig_request = raw_session._request
 
     async def _request_with_token(method, url, **kwargs):
         headers = dict(kwargs.get("headers") or {})
-        headers["x-ctera-token"] = token
+        current = getattr(sess, "_featherdash_ctera_token", None)
+        if current:
+            headers["x-ctera-token"] = current
         kwargs["headers"] = headers
         response = await orig_request(method, url, **kwargs)
         _store_ctera_token(sess, response.headers)
         return response
 
     raw_session._request = _request_with_token
-    raw_session._featherdash_token_patched = True
-    logging.debug("Patched SDK aiohttp session to send x-ctera-token.")
+    raw_session._featherdash_token_wrapper = _request_with_token
+    logging.debug("Patched SDK aiohttp session to send the current x-ctera-token.")
 
 
 def _urllib_admin_jsonext(sess, method, path, body=None):
