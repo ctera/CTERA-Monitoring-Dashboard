@@ -47,11 +47,6 @@ def get_filer(self, device=None, tenant=None):
 # --- helpers (put once near the top of your file) ---
 from datetime import datetime, timezone
 
-TELNET_SECRET_HELPER = os.environ.get(
-    "CTERA_TELNET_SECRET_HELPER",
-    "/usr/local/bin/ctera-secret-helper",
-)
-
 def _g(obj, *names, default=""):
     """get first existing attribute from names"""
     for n in names:
@@ -270,42 +265,6 @@ def _ensure_session_alive(sess):
 # --- end helpers ---
 
 
-def _derive_telnet_secret(mac_addr, firmware):
-    mac_addr = str(mac_addr or "").strip()
-    firmware = str(firmware or "").strip()
-    if not mac_addr or not firmware:
-        raise ValueError("mac address and firmware are required")
-
-    helper_path = os.environ.get("CTERA_TELNET_SECRET_HELPER", TELNET_SECRET_HELPER).strip() or TELNET_SECRET_HELPER
-    if not os.path.exists(helper_path):
-        raise FileNotFoundError(
-            f"Telnet secret helper not found at {helper_path}. "
-            "Re-run install/upgrade so the helper can be installed."
-        )
-
-    try:
-        result = subprocess.run(
-            [helper_path, "--mac", mac_addr, "--firmware", firmware],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=10,
-        )
-    except subprocess.CalledProcessError as exc:
-        stderr = (exc.stderr or "").strip()
-        raise RuntimeError(
-            f"Telnet secret helper failed with exit code {exc.returncode}: {stderr or 'no stderr'}"
-        ) from exc
-    except subprocess.TimeoutExpired as exc:
-        raise TimeoutError("Telnet secret helper timed out after 10s") from exc
-
-    secret = (result.stdout or "").strip()
-    if not secret:
-        raise RuntimeError("Telnet secret helper returned an empty secret")
-    return secret
-
-
-
 def _filer_is_connected(filer) -> bool:
     """Portal deviceConnectionStatus.connected (missing/false => offline)."""
     return bool(getattr(getattr(filer, "deviceConnectionStatus", None), "connected", False))
@@ -474,10 +433,6 @@ FILER_CSV_HEADER = [
     'Alerts',
     'TimeServer',
     'uptime',
-    'Current Performance',
-    'Max CPU',
-    'Max Memory',
-    'DB Size',
     'RansomProtect ongoingIncidents',
     'RansomProtect excludedUsersCount',
     'RansomProtect blockedUsersCount',
@@ -630,10 +585,8 @@ def write_status(self, p_filename, all_tenants):
     # Hard hangs are killed by filer_jobs.sh process timeout + stale-job recovery.
     TIMEOUT_API   = 12
     TIMEOUT_CLI   = 8
-    TIMEOUT_SHELL = 8
-    TIMEOUT_TEL   = 5
     BUDGET_PER_FILER = 30  # hard ceiling per filer
-    skip_privileged = {"cli": False, "shell": False, "sso": False}
+    skip_privileged = {"cli": False, "sso": False}
 
     def api_get_multi_safe(self, filer, path, lst, label="get_multi"):
         return _with_timeout(
@@ -670,47 +623,6 @@ def write_status(self, p_filename, all_tenants):
                 logging.debug("CLI command failed for %s: %s, error: %s", getattr(filer, "name", "?"), cmd, e)
             return "Not Applicable"
 
-    def telnet_enable_safe(self, filer, secret):
-        if skip_privileged["shell"]:
-            raise PermissionError("telnet/shell skipped for this account")
-        return _with_timeout(
-            TIMEOUT_TEL, "telnet.enable",
-            lambda: filer.telnet.enable(secret)
-        )
-
-    def telnet_disable_safe(self, filer):
-        if skip_privileged["shell"]:
-            return None
-        try:
-            return _with_timeout(
-                TIMEOUT_TEL, "telnet.disable",
-                lambda: filer.telnet.disable()
-            )
-        except Exception as e:
-            if _is_device_command_error(e):
-                skip_privileged["shell"] = True
-                logging.info(
-                    "telnet.disable unavailable for this account (%s); skipping remaining shell/telnet this run",
-                    _format_collect_error(e),
-                )
-                return None
-            raise
-
-    def shell_safe(self, filer, cmd):
-        lab = f"shell:{cmd.split()[0]}"
-        if skip_privileged["shell"]:
-            return ""
-        result = _with_timeout(
-            TIMEOUT_SHELL, lab,
-            lambda: filer.shell.run_command(cmd)
-        )
-        if isinstance(result, str):
-            return result
-        if hasattr(result, "value"):
-            return str(result.value)
-        if hasattr(result, "text"):
-            return str(result.text)
-        return str(result) if result is not None else ""
 
     def ensure_admin_remote_access_sso(self, filer, name):
         """Portal device-cmd needs /config/gui/adminRemoteAccessSSO true; enable if false."""
@@ -870,19 +782,6 @@ def write_status(self, p_filename, all_tenants):
                 default='Not Applicable',
             )
             uptime = safe_attr(info, 'proc.time.uptime')
-            try:
-                curr_cpu = info.proc.perfMonitor.current.cpu
-                curr_mem = info.proc.perfMonitor.current.memUsage
-                logging.info(
-                    "SDK perf for %s: curr_cpu=%s curr_mem=%s",
-                    getattr(filer, 'name', '?'),
-                    curr_cpu,
-                    curr_mem,
-                )
-            except (AttributeError, TypeError):
-                curr_cpu = 'N/A'
-                curr_mem = 'N/A'
-                logging.info("SDK perf missing for %s; shell fallback may be used.", getattr(filer, 'name', '?'))
             _total = safe_attr(info, 'proc.storage.summary.totalVolumeSpace')
             _used = safe_attr(info, 'proc.storage.summary.usedVolumeSpace')
             _free = safe_attr(info, 'proc.storage.summary.freeVolumeSpace')
@@ -894,134 +793,6 @@ def write_status(self, p_filename, all_tenants):
             _servers = safe_attr(TimeServer, 'NTPServer')
             time_s = (f"Mode: {_mode} Zone: {_zone} Servers: {_servers}")
 
-            def get_max_cpu():
-                try:
-                    samples = getattr(info.proc.perfMonitor, 'samples', None)
-                    if samples is None:
-                        return 'N/A'
-                    cpu_history = [i.cpu for i in samples]
-                    max_cpu = format(max(cpu_history))
-                    return f"{max_cpu}%"
-                except (AttributeError, TypeError, ValueError):
-                    return 'N/A'
-
-            def get_max_memory():
-                try:
-                    samples = getattr(info.proc.perfMonitor, 'samples', None)
-                    if samples is None:
-                        return 'N/A'
-                    memory_history = [i.memUsage for i in samples]
-                    max_memory = format(max(memory_history))
-                    return f"{max_memory}%"
-                except (AttributeError, TypeError, ValueError):
-                    return 'N/A'
-
-            def _format_pct(value):
-                try:
-                    return f"{float(value):.1f}%"
-                except (TypeError, ValueError):
-                    return 'N/A'
-
-            def _display_pct(value):
-                value = str(value or '').strip()
-                if not value or value.upper() == 'N/A':
-                    return 'N/A'
-                if value.lower() == 'unsupported':
-                    return 'Unsupported'
-                return value if value.endswith('%') else f"{value}%"
-
-            def _extract_first_number(text):
-                if isinstance(text, (int, float)):
-                    return str(text)
-                m = re.search(r'([0-9]+(?:\.[0-9]+)?)', text or '')
-                return m.group(1) if m else ''
-
-            def get_shell_fallback_metrics():
-                if skip_privileged["shell"]:
-                    return {}
-                if not _budget_ok():
-                    logging.warning("Per-filer budget exceeded before shell fallback; skipping.")
-                    return {}
-
-                mac_addr = first_scalar(safe_attr(info, 'status.device.MacAddress', default=''))
-                firmware = first_scalar(safe_attr(info, 'status.device.runningFirmware', default=''))
-                if not mac_addr or not firmware:
-                    return {}
-
-                secret = _derive_telnet_secret(mac_addr, firmware)
-                metrics = {}
-
-                def _run_numeric(cmd):
-                    out = shell_safe(self, filer, cmd)
-                    return _extract_first_number(out)
-
-                try:
-                    logging.info("Starting shell fallback for %s", getattr(filer, 'name', '?'))
-                    telnet_enable_safe(self, filer, secret)
-                    logging.info("Telnet enabled for %s", getattr(filer, 'name', '?'))
-                    try:
-                        db_bytes = _run_numeric('for f in /var/volumes/*/.ctera/cloudSync/CloudSync.db; do [ -f "$f" ] && stat -c %s "$f" && break; done')
-                        if not db_bytes:
-                            db_bytes = _run_numeric("""for f in /var/volumes/*/.ctera/cloudSync/CloudSync.db; do [ -f "$f" ] && ls -ln "$f" 2>/dev/null | awk 'NR==1 {print $5; exit}' && break; done""")
-                        if db_bytes:
-                            metrics['db_size'] = round(int(float(db_bytes)) / (1 << 30), 2)
-                        logging.info("Shell fallback DB size for %s: raw=%s parsed=%s", getattr(filer, 'name', '?'), db_bytes or 'N/A', metrics.get('db_size', 'N/A'))
-
-                        cpu_now = _run_numeric("""sar -u 1 1 2>/dev/null | awk 'BEGIN{col=0;found=0} /%idle/ {for(i=1;i<=NF;i++) if($i=="%idle") col=i} col && $1 ~ /^[0-9:]+$/ && $(col) ~ /^[0-9.]+$/ {last=100-$(col); found=1} END {if(found) printf "%.1f", last}'""")
-                        if not cpu_now:
-                            cpu_now = _run_numeric("""top -bn1 2>/dev/null | awk '/^%?Cpu/ {for(i=1;i<=NF;i++) if($i ~ /^id,?$/) {idle=$(i-1); gsub(/[% ,]/, "", idle); if(idle!="") printf "%.1f", 100-idle}}'""")
-                        if cpu_now:
-                            metrics['curr_cpu'] = _format_pct(cpu_now)
-                        logging.info("Shell fallback current CPU for %s: raw=%s parsed=%s", getattr(filer, 'name', '?'), cpu_now or 'N/A', metrics.get('curr_cpu', 'N/A'))
-
-                        mem_now = _run_numeric("""sar -r 1 1 2>/dev/null | awk 'BEGIN{col=0;found=0} /%memused/ {for(i=1;i<=NF;i++) if($i=="%memused") col=i} col && $1 ~ /^[0-9:]+$/ && $(col) ~ /^[0-9.]+$/ {last=$(col); found=1} END {if(found) printf "%.1f", last}'""")
-                        if not mem_now:
-                            mem_now = _run_numeric("""free 2>/dev/null | awk '/Mem:/ {if ($2 > 0) printf "%.1f", ($3/$2)*100}'""")
-                        if not mem_now:
-                            mem_now = _run_numeric("""awk '/MemTotal:/ {t=$2} /MemAvailable:/ {a=$2} END {if (t > 0 && a >= 0) printf "%.1f", 100-((a/t)*100)}' /proc/meminfo 2>/dev/null""")
-                        if mem_now:
-                            metrics['curr_mem'] = _format_pct(mem_now)
-                        logging.info("Shell fallback current memory for %s: raw=%s parsed=%s", getattr(filer, 'name', '?'), mem_now or 'N/A', metrics.get('curr_mem', 'N/A'))
-
-                        max_cpu = _run_numeric("""sar -u 2>/dev/null | awk 'BEGIN{col=0;found=0} /%idle/ {for(i=1;i<=NF;i++) if($i=="%idle") col=i} col && $1 ~ /^[0-9:]+$/ && $(col) ~ /^[0-9.]+$/ {v=100-$(col); if(!found || v>max) max=v; found=1} END {if(found) printf "%.1f", max}'""")
-                        if not max_cpu:
-                            max_cpu = cpu_now
-                        if max_cpu:
-                            metrics['max_cpu'] = _format_pct(max_cpu)
-                        logging.info("Shell fallback max CPU for %s: raw=%s parsed=%s", getattr(filer, 'name', '?'), max_cpu or 'N/A', metrics.get('max_cpu', 'N/A'))
-
-                        max_mem = _run_numeric("""sar -r 2>/dev/null | awk 'BEGIN{col=0;found=0} /%memused/ {for(i=1;i<=NF;i++) if($i=="%memused") col=i} col && $1 ~ /^[0-9:]+$/ && $(col) ~ /^[0-9.]+$/ {v=$(col); if(!found || v>max) max=v; found=1} END {if(found) printf "%.1f", max}'""")
-                        if not max_mem:
-                            max_mem = mem_now
-                        if max_mem:
-                            metrics['max_mem'] = _format_pct(max_mem)
-                        logging.info("Shell fallback max memory for %s: raw=%s parsed=%s", getattr(filer, 'name', '?'), max_mem or 'N/A', metrics.get('max_mem', 'N/A'))
-                    finally:
-                        try:
-                            telnet_disable_safe(self, filer)
-                            logging.info("Telnet disabled for %s", getattr(filer, 'name', '?'))
-                        except Exception:
-                            pass
-                except TimeoutError as te:
-                    logging.warning("Shell fallback timed out for %s: %s", getattr(filer, 'name', '?'), te)
-                except Exception as e:
-                    reason = str(e).strip() or e.__class__.__name__
-                    if _is_device_command_error(e):
-                        skip_privileged["shell"] = True
-                        logging.info(
-                            "Shell/telnet unavailable for this account (%s); skipping remaining shell fallbacks this run",
-                            _format_collect_error(e),
-                        )
-                    else:
-                        logging.warning(
-                            "Shell fallback failed for %s: %s",
-                            getattr(filer, 'name', '?'),
-                            reason,
-                        )
-                        _ensure_session_alive(self)
-
-                return metrics
-
             def get_ad_status(result=None):
                 if result is None:
                     result = safe_attr(info, 'status.fileservices.cifs.joinStatus')
@@ -1032,29 +803,6 @@ def write_status(self, p_filename, all_tenants):
                 if result == 2:
                     return 'Failed'
                 return result
-
-            max_cpu_value = get_max_cpu()
-            max_mem_value = get_max_memory()
-            shell_metrics = get_shell_fallback_metrics()
-            if curr_cpu == 'N/A' and shell_metrics.get('curr_cpu'):
-                curr_cpu = shell_metrics['curr_cpu'].rstrip('%')
-            if curr_mem == 'N/A' and shell_metrics.get('curr_mem'):
-                curr_mem = shell_metrics['curr_mem'].rstrip('%')
-            if max_cpu_value == 'N/A' and shell_metrics.get('max_cpu'):
-                max_cpu_value = shell_metrics['max_cpu']
-            if max_mem_value == 'N/A' and shell_metrics.get('max_mem'):
-                max_mem_value = shell_metrics['max_mem']
-            db_size_value = shell_metrics.get('db_size')
-            if db_size_value in ("", None):
-                db_size_value = 'N/A'
-            logging.info(
-                "Final filer metrics for %s: current_perf='%s' max_cpu=%s max_mem=%s db_size=%s",
-                getattr(filer, 'name', '?'),
-                f"CPU: {_display_pct(curr_cpu)} Mem: {_display_pct(curr_mem)}",
-                max_cpu_value,
-                max_mem_value,
-                db_size_value,
-            )
 
             if not _budget_ok():
                 logging.warning(
@@ -1102,10 +850,6 @@ def write_status(self, p_filename, all_tenants):
                     Alerts,
                     time_s,
                     uptime,
-                    f"CPU: {_display_pct(curr_cpu)} Mem: {_display_pct(curr_mem)}",
-                    max_cpu_value,
-                    max_mem_value,
-                    db_size_value,
                     ransom["ongoingIncidents"],
                     ransom["excludedUsersCount"],
                     ransom["blockedUsersCount"],
@@ -1130,10 +874,6 @@ def write_status(self, p_filename, all_tenants):
                 connected,
                 _format_collect_error(e),
             )
-            try:
-                telnet_disable_safe(self, filer)  # timed cleanup
-            except Exception:
-                pass
             # Requeue once for transient portal/device-command failures so we still
             # try for *current* metrics (do not reuse stale rows).
             if attempt < 1 and _is_retriable_filer_error(e) and not _is_device_command_error(e):

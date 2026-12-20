@@ -352,16 +352,10 @@ def _save_upgrade_network_settings(payload):
 
 
 def _save_upgrade_request_settings(payload):
-    settings = {
-        "CTERA_HELPER_SOURCE_MODE": str(payload.get("helper_source_mode") or "").strip(),
-        "CTERA_HELPER_GITHUB_TOKEN": str(payload.get("helper_github_token") or ""),
-        "CTERA_HELPER_SAVE_TOKEN": "true" if _is_truthy(payload.get("helper_save_token")) else "false",
-    }
     path = UPGRADE_REQUEST_SETTINGS_FILE
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8", newline="\n") as handle:
-        for key, value in settings.items():
-            handle.write(f"{key}={_env_quote_line(value)}\n")
+        handle.write("")
     return path
 
 
@@ -560,7 +554,6 @@ DEFAULT_CONF = {
     "csv_path": _data_path("filer.csv"),
     "tenants_csv": _data_path("tenants.csv"),
     "refresh_seconds": 0,
-    "derive_cpu_mem": True,
     "thresholds": {},
     "thresholds_from": {},   # e.g., { path: ../thresholds.yaml }
     "ui": {
@@ -1135,24 +1128,12 @@ def _launch_upgrade(threshold_strategy="merge", helper_source_mode="", helper_gi
     strategy = str(threshold_strategy or "merge").strip().lower() or "merge"
     if strategy not in {"merge", "replace"}:
         raise ValueError("Unsupported threshold strategy.")
-    helper_source_mode = str(helper_source_mode or "").strip().lower()
-    if helper_source_mode and helper_source_mode not in {"bundled", "github"}:
-        raise ValueError("Unsupported helper source mode.")
-    helper_github_token = str(helper_github_token or "")
     current = _upgrade_status()
     if current["status"] == "running":
         return current, False
     if not os.path.exists(DEFAULT_UPGRADE_HELPER):
         raise ValueError(f"Upgrade helper not found at {DEFAULT_UPGRADE_HELPER}")
-    if helper_source_mode == "github" and not helper_github_token:
-        token_file = "/etc/ctera-monitoring-dashboard-helper.token"
-        if not os.path.exists(token_file):
-            raise ValueError("GitHub helper download requires a saved token or a new token from the UI.")
-    _save_upgrade_request_settings({
-        "helper_source_mode": helper_source_mode,
-        "helper_github_token": helper_github_token,
-        "helper_save_token": helper_save_token,
-    })
+    _save_upgrade_request_settings({})
     access_check = subprocess.run(
         ["/usr/bin/env", "bash", "-lc", f"sudo -n {shlex.quote(DEFAULT_UPGRADE_HELPER)} --validate-access"],
         cwd=PROJECT_DIR,
@@ -1250,21 +1231,32 @@ def read_csv_headers_and_count(csv_path):
     return headers, row_count
 
 
+EDGE_RETIRED_COLUMNS = frozenset({
+    "Current Performance",
+    "Max CPU",
+    "Max Memory",
+    "DB Size",
+    "CPU_Current",
+    "Mem_Current",
+    "CPUUserPct",
+    "MemUsedPct",
+})
+
+
+def _prune_edge_columns(rows, headers):
+    if not headers:
+        return rows, headers
+    keep = [h for h in headers if h not in EDGE_RETIRED_COLUMNS]
+    if len(keep) == len(headers):
+        return rows, headers
+    for row in rows:
+        for key in EDGE_RETIRED_COLUMNS:
+            row.pop(key, None)
+    return rows, keep
+
+
 def derive_fields(rows, headers, cfg):
-    if cfg.get("derive_cpu_mem") and "Current Performance" in headers:
-        cpu_key = "CPU_Current"
-        mem_key = "Mem_Current"
-        if cpu_key not in headers:
-            headers.append(cpu_key)
-        if mem_key not in headers:
-            headers.append(mem_key)
-        pat = re.compile(r"CPU:\s*(N/A|[0-9]+(?:\.[0-9]+)?)%?\s*Mem:\s*(N/A|[0-9]+(?:\.[0-9]+)?)%?", re.I)
-        for r in rows:
-            perf = (r.get("Current Performance") or "").strip()
-            m = pat.search(perf)
-            r[cpu_key] = m.group(1) if m else "N/A"
-            r[mem_key] = m.group(2) if m else "N/A"
-    return rows, headers
+    return _prune_edge_columns(rows, headers)
 
 
 def display_cell(header, value):
@@ -7173,7 +7165,7 @@ async function runAISummary(){
       const status = document.getElementById('environmentStatus');
       if (status) status.textContent = 'Portal environment form cleared.';
       const hints = {
-        envCteraPasswordHint: 'Use a read-write global administrator if you want filer CloudSync DB size and filer CPU/memory shell metrics. A read-only global administrator still works for standard portal and filer collection, but those filer shell metrics will stay unavailable.',
+        envCteraPasswordHint: 'A read-only Global Administrator is enough for portal and Edge filer collection.',
         envOpenAiKeyHint: 'Optional. Only needed if this environment uses AI Summary.',
         envInitialSshHelp: 'Used one time for bootstrap. After that the dashboard uses the installed SSH key going forward.',
         envInitialSshPasswordHint: 'Enter the bootstrap SSH password only if this mode uses username and password.',
@@ -7260,7 +7252,7 @@ async function runAISummary(){
       const status = document.getElementById('environmentStatus');
       if (status) status.textContent = 'Editing environment ' + env.name + '.';
       const hints = {
-        envCteraPasswordHint: env.ctera_password_set ? 'A CTERA password is already saved. Leave blank to keep it. Use a read-write global administrator if you want filer CloudSync DB size and filer CPU/memory shell metrics. A read-only global administrator still works for standard portal and filer collection, but those filer shell metrics will stay unavailable.' : 'No CTERA password saved yet. Use a read-write global administrator if you want filer CloudSync DB size and filer CPU/memory shell metrics. A read-only global administrator still works for standard portal and filer collection, but those filer shell metrics will stay unavailable.',
+        envCteraPasswordHint: env.ctera_password_set ? 'A CTERA password is already saved. Leave blank to keep it. Read-only Global Admin is sufficient.' : 'Read-only Global Admin is sufficient for standard portal and Edge filer collection.',
         envOpenAiKeyHint: env.openai_key_set ? 'An OpenAI key is already saved. Leave blank to keep it.' : 'Optional. Only needed if this environment uses AI Summary.',
         envInitialSshHelp: 'Used one time for bootstrap. After that the dashboard uses the installed SSH key going forward.',
         envInitialSshPasswordHint: env.ssh_password_set ? 'A bootstrap SSH password is already saved. Leave blank to keep it.' : 'Enter the bootstrap SSH password only if this mode uses username and password.',
@@ -8421,7 +8413,7 @@ async function runAISummary(){
           <ul class="about-list">
             <li>Create a Global Admin user named <strong>monitoring</strong> (recommended) before portal setup.</li>
             <li>A <strong>read-only</strong> Global Admin can collect most portal and filer data.</li>
-            <li>Use a <strong>read/write</strong> Global Admin if you need filer <strong>CPU</strong>, <strong>memory</strong>, <strong>disk</strong>, or CloudSync DB size metrics (those require shell access on the filer).</li>
+            <li>Use a <strong>read-only</strong> Global Admin for standard portal and Edge filer data.</li>
             <li>Know that administrator’s password before starting portal setup.</li>
             <li>If <strong>Global Administrators Access Control</strong> (IP allowlist) is enabled on the portal, add this monitoring server’s IP there. Otherwise collectors can fail with HTTP 403 even when browser login from your PC works.
               <ul style="margin:0.4rem 0 0 1.1rem; padding:0;">
@@ -8952,7 +8944,7 @@ async function runAISummary(){
             <button id="runUpgradeBtn" class="ops-btn primary" onclick="runUpgrade()">Upgrade and Restart</button>
           </div>
           <div class="action-status" id="upgradeFlash"></div>
-          <div class="threshold-summary" style="margin-top:10px;">Helper: <code>{{ upgrade_helper_path }}</code></div>
+          <div class="notify-helper" style="margin-top:10px;">Upgrade script: <code>{{ upgrade_helper_path }}</code></div>
         </section>
       </aside>
 
@@ -9174,7 +9166,7 @@ async function runAISummary(){
     </div>
     <div class="sub">File: <code>{{ csv_path }}</code> &nbsp;•&nbsp; Updated: <span class="sub" data-local-time="{{ csv_mtime }}">{{ csv_mtime or '—' }}</span> {% if refresh_seconds|int>0 %}<span>· auto {{ refresh_seconds|int }}s</span>{% endif %}</div>
 
-    <div class="viz-grid">
+    <div class="viz-grid two">
       <section class="viz-panel">
         <h3>CloudSync Status</h3>
         <div class="bar-list">
@@ -9195,18 +9187,6 @@ async function runAISummary(){
             <span class="bar-label" title="{{ item.label }}">{{ item.label }}</span>
             <span class="bar-track"><span class="bar-fill palette-{{ loop.index0 % 6 }}" style="width:{{ item.pct }}%"></span></span>
             <span class="bar-value">{{ item.value }}</span>
-          </div>
-          {% endfor %}
-        </div>
-      </section>
-      <section class="viz-panel">
-        <h3>Performance Averages</h3>
-        <div class="gauge-grid">
-          {% for gauge in edge_gauges %}
-          <div class="gauge">
-            <div class="gauge-name">{{ gauge.label }}</div>
-            <div class="gauge-value">{{ gauge.value }}%</div>
-            <div class="gauge-track"><div class="gauge-fill {{ gauge.tone }}" style="width:{{ gauge.pct }}%"></div></div>
           </div>
           {% endfor %}
         </div>
@@ -9935,7 +9915,7 @@ async function runAISummary(){
           <div class="threshold-field">
             <label for="envCteraUsername">CTERA Portal Global Administrator</label>
             <input id="envCteraUsername" class="threshold-input" type="text" placeholder="monitoring">
-            <div class="env-secret-hint">Use a read-write global administrator for filer CloudSync DB size and filer CPU/memory shell metrics. A read-only global administrator still works for standard portal and filer collection.</div>
+            <div class="env-secret-hint">Read-only Global Administrator is recommended.</div>
           </div>
           <div class="threshold-field">
             <label for="envCteraPassword">CTERA Password</label>
@@ -11464,10 +11444,7 @@ def index():
     edge_counts = _count_row_severity(rows, headers, warn_edge)
     edge_status_chart = _with_status_tones(_top_counts(rows, ["CloudSync Status", "Status"], limit=6))
     edge_tenant_chart = _top_counts(rows, ["Tenant"], limit=6)
-    edge_gauges = [
-        _gauge("CPU", rows, ["CPU_Current", "CPUUserPct", "Max CPU"]),
-        _gauge("Memory", rows, ["Mem_Current", "MemUsedPct", "Max Memory"]),
-    ]
+    edge_gauges = []
 
     # PORTAL
     servers_rows, servers_headers = read_csv_rows(cfg["portal"]["servers_csv"])
