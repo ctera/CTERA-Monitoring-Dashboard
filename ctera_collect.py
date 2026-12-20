@@ -112,6 +112,24 @@ def _with_timeout(timeout_sec, label, fn):
             )
 
 
+class PortalLoginBlocked(BaseException):
+    """Portal refused another login. Not an Exception, so filer loops cannot keep going."""
+
+
+def _abort_if_max_sessions(detail):
+    text = str(detail or "").lower()
+    if "maxsessionsreached" in text:
+        logging.error(
+            "maxSessionsReached. Stopping this collect now. No further portal logins will be attempted."
+        )
+        raise PortalLoginBlocked("maxSessionsReached")
+    if "locked=true" in text:
+        logging.error(
+            "Portal locked the monitoring account. Stopping this collect now. No further portal logins will be attempted."
+        )
+        raise PortalLoginBlocked("account locked")
+
+
 # --- helpers (put near the top of the file once) ---
 def _reauth(sess):
     user = getattr(sess, "_featherdash_user", None)
@@ -131,6 +149,7 @@ def _reauth(sess):
         logging.info("Re-authenticated.")
         return True
     except Exception as e2:
+        _abort_if_max_sessions(e2)
         logging.warning("Re-auth failed: %s", e2)
         return False
 
@@ -3046,12 +3065,7 @@ def portal_login(sess, username, password, verify_ssl=False):
         final_url, code, headers = _local_security_check_login(opener, jar, base, username, password)
         logging.info("j_security_check retry -> HTTP %s final=%s", code, final_url)
 
-    if final_url and "maxSessionsReached=true" in str(final_url):
-        logging.error(
-            "Portal rejected login (maxSessionsReached). Close other admin UI sessions for %s and retry.",
-            getattr(sess, "host", lambda: "?")() if callable(getattr(sess, "host", None)) else sess,
-        )
-        raise RuntimeError("Portal login failed: maxSessionsReached")
+    _abort_if_max_sessions(final_url)
 
     try:
         _apply_jar_session_to_sdk(sess, jar)
@@ -3087,9 +3101,14 @@ def portal_login(sess, username, password, verify_ssl=False):
         try:
             _sdk_login_fresh(sess, username, password)
         except Exception as first_exc:
+            _abort_if_max_sessions(first_exc)
             logging.info("SDK login failed (%s); re-accepting consent and retrying once.", first_exc)
             accept_portal_consent(sess, verify_ssl=verify_ssl, opener=opener, jar=jar)
-            _sdk_login_fresh(sess, username, password)
+            try:
+                _sdk_login_fresh(sess, username, password)
+            except Exception as second_exc:
+                _abort_if_max_sessions(second_exc)
+                raise
         return
 
 
