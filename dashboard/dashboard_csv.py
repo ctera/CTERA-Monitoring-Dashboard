@@ -9166,7 +9166,7 @@ async function runAISummary(){
     </div>
     <div class="sub">File: <code>{{ csv_path }}</code> &nbsp;•&nbsp; Updated: <span class="sub" data-local-time="{{ csv_mtime }}">{{ csv_mtime or '—' }}</span> {% if refresh_seconds|int>0 %}<span>· auto {{ refresh_seconds|int }}s</span>{% endif %}</div>
 
-    <div class="viz-grid">
+    <div class="viz-grid two">
       <section class="viz-panel">
         <h3>CloudSync Status</h3>
         <div class="bar-list">
