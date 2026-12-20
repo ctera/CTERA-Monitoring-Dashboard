@@ -4,7 +4,8 @@
 csv_path: /var/lib/ctera-monitoring-dashboard/data/filer.csv
 tenants_csv: /var/lib/ctera-monitoring-dashboard/data/tenants.csv
 refresh_seconds: 0          # set to e.g. 30 to auto-refresh
-# CPU/memory/DB columns removed from Edge filers in 13s (telnet helper retired).
+derive_cpu_mem: true
+# Edge CPU/memory use cterasdk edge.statistics (/stats); CloudSync DB size not collected.
 thresholds_from:
     path: /opt/monitoring/ctera-monitoring-dashboard/thresholds.yaml        # external policy file
     # (optional) you can also export FEATHERDASH_THRESHOLDS=/path/to/file and omit "path"
