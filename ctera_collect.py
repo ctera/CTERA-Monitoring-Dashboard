@@ -1401,6 +1401,10 @@ def _append_filer_row(p_filename, row):
 def write_status(self, p_filename, all_tenants):
     get_list = ['config', 'status', 'proc/cloudsync', 'proc/time/', 'proc/storage/summary', 'proc/perfMonitor']
     logging.info("Gathering status for all filers...")
+    if not _ensure_jsonext_admin_session(self):
+        logging.warning(
+            "x-ctera-token was not primed; React admin portals often return HTTP 500 on devicecmd without it."
+        )
 
     # Soft budgets only (module-level _with_timeout runs on this thread / event loop).
     # Do not use worker threads (different-loop errors) or SIGALRM (wedges asyncio).
@@ -2987,8 +2991,8 @@ def portal_login(sess, username, password, verify_ssl=False):
 
     try:
         _apply_jar_session_to_sdk(sess, jar)
-        if _filer_jsonext_force_enabled():
-            _ensure_jsonext_admin_session(sess)
+        # React admin (global.use.*, etc.) requires x-ctera-token on devicecmd/CLI — same as the UI.
+        _ensure_jsonext_admin_session(sess)
         return
     except Exception as bind_exc:
         # Lab/React-admin only: token+jsonext without SDK bind. Production portals (KBRA, Eaton, …)
@@ -3020,6 +3024,7 @@ def portal_login(sess, username, password, verify_ssl=False):
         logging.info("SDK login failed (%s); re-accepting consent and retrying once.", first_exc)
         accept_portal_consent(sess, verify_ssl=verify_ssl, opener=opener, jar=jar)
         sess.login(username, password)
+    _ensure_jsonext_admin_session(sess)
 
 
 def safe_attr(obj, path, default='N/A'):
