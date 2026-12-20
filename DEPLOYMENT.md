@@ -91,7 +91,7 @@ FEATHERDASH_THRESHOLDS=/opt/monitoring/ctera-monitoring-dashboard/thresholds.yam
 PYTHONUNBUFFERED=1
 ```
 
-Use a **read-only** global administrator for standard portal and Edge filer collection. Edge CPU, memory, and CloudSync DB size columns were removed in 13s (telnet helper retired).
+Use a **read-only** global administrator for standard portal and Edge filer collection. Edge CPU and memory require **cterasdk** 2.20.38+ (`edge.statistics` /stats API). CloudSync DB size is not collected (telnet helper retired).
 
 ## One CSV Location
 
