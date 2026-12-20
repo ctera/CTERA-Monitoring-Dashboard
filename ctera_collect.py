@@ -125,7 +125,9 @@ def _reauth(sess):
         verify_ssl = bool(getattr(sess, "_featherdash_verify_ssl", False))
         portal_login(sess, user, password, verify_ssl=verify_ssl)
         if global_admin and not _filer_jsonext_force_enabled():
-            _browse_global_admin_safe(sess)
+            # One attempt. KBRA returns HTTP 500 on currentPortal; repeating it
+            # burns the new session before CPU/memory can be retried.
+            _browse_global_admin_safe(sess, attempts=1)
         logging.info("Re-authenticated.")
         return True
     except Exception as e2:
@@ -200,7 +202,9 @@ def _ensure_jsonext_admin_session(sess):
     if getattr(sess, "_featherdash_ctera_token", None):
         _patch_sdk_http_token(sess)
         return True
-    if getattr(sess, "_featherdash_opener", None):
+    # After j_security_check fails to bind, the urllib jar is a different session
+    # from SDK login. Do not prime a token from it.
+    if getattr(sess, "_featherdash_opener", None) and not getattr(sess, "_featherdash_skip_urllib_token", False):
         if _bootstrap_ctera_token_urllib(sess):
             return True
     return bool(_ensure_ctera_admin_token(sess))
@@ -345,7 +349,7 @@ def _ensure_ctera_admin_token(sess):
     token = getattr(sess, "_featherdash_ctera_token", None)
     if token:
         return token
-    if getattr(sess, "_featherdash_opener", None):
+    if getattr(sess, "_featherdash_opener", None) and not getattr(sess, "_featherdash_skip_urllib_token", False):
         token = _bootstrap_ctera_token_urllib(sess)
         if token:
             return token
@@ -747,6 +751,10 @@ def _is_retriable_filer_error(exc):
     msg = str(exc or "")
     low = msg.lower()
     if _is_device_command_error(exc) and "session expired" not in msg:
+        return False
+    # Edge SSO 401 is that filer rejecting remote access, not a dead portal session.
+    # Re-login here expires the portal session the next filer still needs.
+    if ("auth/user" in low or "migration/rest" in low) and "session expired" not in low:
         return False
     if "Session expired" in msg:
         return True
@@ -1225,7 +1233,25 @@ def _sdk_statistics_metrics(portal_sess, filer, timeout_sec, label):
         return None, None, None, None
 
     def _fetch():
-        edge_live = filer.remote_access()
+        edge_live = None
+        last_exc = None
+        for attempt in range(3):
+            try:
+                edge_live = filer.remote_access()
+                last_exc = None
+                break
+            except Exception as exc:
+                last_exc = exc
+                if "session expired" not in str(exc).lower() or attempt == 2:
+                    raise
+                logging.info(
+                    "Stats sign-on expired for %s; retrying the same portal session (%s/3)",
+                    label,
+                    attempt + 2,
+                )
+                time.sleep(1.0)
+        if last_exc is not None:
+            raise last_exc
         if not hasattr(edge_live, "statistics"):
             return None, None, None, None
         stats = edge_live.statistics
@@ -1258,7 +1284,7 @@ def _sdk_statistics_metrics(portal_sess, filer, timeout_sec, label):
             lambda: _with_reauth(
                 portal_sess,
                 _fetch,
-                retries=2,
+                retries=1,
                 label=f"{label}_sdk_stats",
             ),
         )
@@ -2937,6 +2963,32 @@ def _local_security_check_login(opener, jar, base, username, password):
         return None, None, None
 
 
+def _drop_sdk_jsession(sess):
+    """Remove a dead JSESSIONID left by a failed set_session_id before SDK login."""
+    jar = getattr(getattr(sess, "default", None), "cookie_jar", None)
+    cookies = getattr(jar, "_cookies", None)
+    if not isinstance(cookies, dict):
+        return
+    for domain_cookies in cookies.values():
+        if isinstance(domain_cookies, dict):
+            domain_cookies.pop("JSESSIONID", None)
+
+
+def _sdk_login_fresh(sess, username, password):
+    """Log in with the SDK only and prime x-ctera-token from that same session."""
+    _drop_sdk_jsession(sess)
+    sess._featherdash_ctera_token = None
+    sess._featherdash_opener = None
+    sess._featherdash_skip_urllib_token = True
+    sess._featherdash_sdk_login_only = True
+    sess.login(username, password)
+    if _ensure_ctera_admin_token(sess):
+        _patch_sdk_http_token(sess)
+        logging.info("Primed x-ctera-token from the SDK login session.")
+    else:
+        logging.warning("SDK login succeeded but x-ctera-token was not primed from that session.")
+
+
 def _apply_jar_session_to_sdk(sess, jar):
     """Attach urllib JSESSIONID to the SDK and start the CTERA session (skips /api/login)."""
     cookies = {c.name: c.value for c in jar}
@@ -2966,6 +3018,11 @@ def portal_login(sess, username, password, verify_ssl=False):
     On SAML portals, /admin/api/login (SDK default) often returns 403 even with a valid
     local GA password. The admin UI posts to j_security_check after /admin/bypass.
     """
+    if getattr(sess, "_featherdash_sdk_login_only", False) and not _filer_jsonext_force_enabled():
+        logging.info("SDK-only re-login; not opening another j_security_check session.")
+        _sdk_login_fresh(sess, username, password)
+        return
+
     opener, jar, base = accept_portal_consent(sess, verify_ssl=verify_ssl)
     sess._featherdash_opener = opener
     sess._featherdash_jar = jar
@@ -3023,15 +3080,17 @@ def portal_login(sess, username, password, verify_ssl=False):
                 _ensure_jsonext_admin_session(sess)
                 if getattr(sess, "_featherdash_ctera_token", None):
                     return
-        logging.info("Could not bind j_security_check session (%s); falling back to SDK login.", bind_exc)
-
-    try:
-        sess.login(username, password)
-    except Exception as first_exc:
-        logging.info("SDK login failed (%s); re-accepting consent and retrying once.", first_exc)
-        accept_portal_consent(sess, verify_ssl=verify_ssl, opener=opener, jar=jar)
-        sess.login(username, password)
-    _ensure_jsonext_admin_session(sess)
+        logging.info(
+            "Could not bind j_security_check session (%s); dropping that session and using SDK login only.",
+            bind_exc,
+        )
+        try:
+            _sdk_login_fresh(sess, username, password)
+        except Exception as first_exc:
+            logging.info("SDK login failed (%s); re-accepting consent and retrying once.", first_exc)
+            accept_portal_consent(sess, verify_ssl=verify_ssl, opener=opener, jar=jar)
+            _sdk_login_fresh(sess, username, password)
+        return
 
 
 def safe_attr(obj, path, default='N/A'):
