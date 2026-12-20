@@ -517,6 +517,16 @@ def _stats_direct_current(obj):
     return None
 
 
+def _plausible_util_pct(value):
+    """CPU/memory utilization percentages only (ignore timestamps / byte counters)."""
+    val = _coerce_stat_float(value)
+    if val is None:
+        return None
+    if val < 0 or val > 100:
+        return None
+    return val
+
+
 def _stats_numeric_series(obj):
     """Collect numeric points from an SDK /stats payload (shape varies by firmware)."""
     values = []
@@ -526,14 +536,18 @@ def _stats_numeric_series(obj):
             return
         direct = _stats_direct_current(node)
         if direct is not None and not isinstance(node, (list, tuple)):
-            values.append(direct)
+            pct = _plausible_util_pct(direct)
+            if pct is not None:
+                values.append(pct)
         if isinstance(node, (int, float)) and not isinstance(node, bool):
-            values.append(float(node))
+            pct = _plausible_util_pct(node)
+            if pct is not None:
+                values.append(pct)
             return
         if isinstance(node, str):
-            val = _coerce_stat_float(node)
-            if val is not None:
-                values.append(val)
+            pct = _plausible_util_pct(node)
+            if pct is not None:
+                values.append(pct)
             return
         if isinstance(node, dict):
             for key, child in node.items():
@@ -565,7 +579,7 @@ def _stats_numeric_series(obj):
 
 
 def _stats_last_value(obj):
-    current = _stats_direct_current(obj)
+    current = _plausible_util_pct(_stats_direct_current(obj))
     if current is not None:
         return current
     series = _stats_numeric_series(obj)
@@ -623,7 +637,7 @@ def _legacy_perf_monitor_metrics(info):
     return curr_cpu, curr_mem, max_cpu, max_mem
 
 
-def _sdk_statistics_metrics(filer, timeout_sec, label):
+def _sdk_statistics_metrics(portal_sess, filer, timeout_sec, label):
     """CPU/memory via edge SSO + /stats (cterasdk edge.statistics, PR 356+)."""
     if EdgeStatsInterval is None:
         return None, None, None, None
@@ -653,9 +667,18 @@ def _sdk_statistics_metrics(filer, timeout_sec, label):
         return curr_cpu, curr_mem, max_cpu, max_mem
 
     try:
-        return _with_timeout(timeout_sec, f"{label}_sdk_stats", _fetch)
+        return _with_timeout(
+            timeout_sec,
+            f"{label}_sdk_stats",
+            lambda: _with_reauth(
+                portal_sess,
+                _fetch,
+                retries=2,
+                label=f"{label}_sdk_stats",
+            ),
+        )
     except Exception as exc:
-        logging.info(
+        logging.warning(
             "SDK statistics unavailable for %s (%s)",
             label,
             _format_collect_error(exc),
@@ -663,10 +686,10 @@ def _sdk_statistics_metrics(filer, timeout_sec, label):
         return None, None, None, None
 
 
-def _collect_filer_cpu_memory_metrics(filer, info, *, timeout_stats, name):
+def _collect_filer_cpu_memory_metrics(portal_sess, filer, info, *, timeout_stats, name):
     curr_cpu, curr_mem, max_cpu, max_mem = _legacy_perf_monitor_metrics(info)
     sdk_curr_cpu, sdk_curr_mem, sdk_max_cpu, sdk_max_mem = _sdk_statistics_metrics(
-        filer, timeout_stats, name
+        portal_sess, filer, timeout_stats, name
     )
     if curr_cpu in ("N/A", "", None) and sdk_curr_cpu is not None:
         curr_cpu = sdk_curr_cpu
@@ -857,9 +880,8 @@ def write_status(self, p_filename, all_tenants):
             return True
         except Exception as e:
             if _is_device_command_error(e):
-                skip_privileged["sso"] = True
                 logging.info(
-                    "Cannot read/set adminRemoteAccessSSO on %s (%s); skipping SSO enable for remaining filers",
+                    "Cannot read/set adminRemoteAccessSSO on %s (%s); continuing other filers",
                     name,
                     _format_collect_error(e),
                 )
@@ -916,6 +938,19 @@ def write_status(self, p_filename, all_tenants):
             ensure_admin_remote_access_sso(self, filer, name)
 
             info = api_get_multi_safe(self, filer, '/', get_list, label="get_multi")
+
+            current_perf = "CPU: N/A Mem: N/A"
+            max_cpu_value = "N/A"
+            max_mem_value = "N/A"
+            if _budget_ok():
+                _ensure_session_alive(self)
+                current_perf, max_cpu_value, max_mem_value = _collect_filer_cpu_memory_metrics(
+                    self,
+                    filer,
+                    info,
+                    timeout_stats=TIMEOUT_STATS,
+                    name=name,
+                )
 
             # tenant label (timed)
             try:
@@ -1027,17 +1062,6 @@ def write_status(self, p_filename, all_tenants):
             ransom = security["ransom"]
             av = security["av"]
 
-            current_perf = "CPU: N/A Mem: N/A"
-            max_cpu_value = "N/A"
-            max_mem_value = "N/A"
-            if _budget_ok() and not skip_privileged["sso"]:
-                current_perf, max_cpu_value, max_mem_value = _collect_filer_cpu_memory_metrics(
-                    filer,
-                    info,
-                    timeout_stats=TIMEOUT_STATS,
-                    name=name,
-                )
-
             _append_filer_row(
                 p_filename,
                 [
@@ -1125,10 +1149,10 @@ def write_filers_header(p_filename):
 
 def run_filers(self, filename, all_tenants):
     logging.info('Starting filers task')
-    if os.path.exists(filename):
-        logging.info('Appending to existing file.')
-    else:
-        write_filers_header(filename)
+    with open(filename, 'w', newline='', encoding='utf-8-sig') as f:
+        csv.writer(f, dialect='excel', delimiter=',', quotechar='"', quoting=csv.QUOTE_MINIMAL).writerow(
+            FILER_CSV_HEADER
+        )
     try:
         write_status(self, filename, all_tenants)
     except Exception as e:
