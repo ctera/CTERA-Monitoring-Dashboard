@@ -54,7 +54,7 @@ Review these requirements before adding a portal environment so bootstrap and co
 
 - Create a Global Admin user for the dashboard before setup starts. We recommend naming that user `monitoring`.
 - A **read-only** Global Admin can collect most portal and filer data.
-- Use a **read/write** Global Admin if you need filer **CPU**, **memory**, **disk**, or CloudSync DB size metrics (those require shell access on the filer).
+- A **read-only** Global Admin is enough for standard portal and Edge filer collection (Edge CPU/memory/DB columns removed in 13s).
 - Keep that administrator’s password available during portal environment setup.
 - If **Global Administrators Access Control** (IP allowlist) is enabled, add this monitoring server’s IP:
   - Portal path: **Settings → Control Panel → Global Administrators Access Control**

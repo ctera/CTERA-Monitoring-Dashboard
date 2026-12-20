@@ -478,77 +478,10 @@ install_helper_from_local_path() {
 }
 
 install_private_helper() {
-  local current_version=""
-  local helper_source_mode=""
-  local local_helper_path=""
-  current_version="$(helper_installed_version || true)"
-  if [[ "${current_version}" == "${HELPER_VERSION}" ]]; then
-    return 0
-  fi
-
-  section "Installing helper"
-
-  helper_source_mode="$(prompt_helper_source_mode)"
-  if [[ "${helper_source_mode}" == "bundled" ]]; then
-    local_helper_path="$(helper_bundled_source)" || {
-      echo "No helper was found on the server, and no helper binary was found in this package." >&2
-      return 1
-    }
-    install_helper_from_local_path "${local_helper_path}"
-    return 0
-  fi
-  if [[ "${helper_source_mode}" == "local" ]]; then
-    local_helper_path="$(prompt_helper_local_source)" || return 1
-    install_helper_from_local_path "${local_helper_path}"
-    return 0
-  fi
-
-  local asset_name checksum_name token asset_api_url checksum_api_url tmp_dir tmp_file checksum_file
-  asset_name="$(helper_asset_name)"
-  checksum_name="${asset_name}${HELPER_CHECKSUM_SUFFIX}"
-  token="$(load_or_prompt_helper_token)"
-  asset_api_url="https://api.github.com/repos/${HELPER_REPO}/contents/${asset_name}?ref=${HELPER_REF}"
-  checksum_api_url="https://api.github.com/repos/${HELPER_REPO}/contents/${checksum_name}?ref=${HELPER_REF}"
-  tmp_dir="$(mktemp -d)"
-  tmp_file="${tmp_dir}/${asset_name}"
-  checksum_file="${tmp_dir}/${checksum_name}"
-
-  mapfile -t CURL_ARGS < <(github_curl_args)
-  if ! curl "${CURL_ARGS[@]}" \
-    -H "Accept: application/vnd.github.raw" \
-    -H "Authorization: Bearer ${token}" \
-    "${asset_api_url}" -o "${tmp_file}"; then
-    rm -rf "${tmp_dir}"
-    echo "Could not download helper asset ${asset_name} from ${HELPER_REPO}." >&2
-    return 1
-  fi
-
-  if ! curl "${CURL_ARGS[@]}" \
-    -H "Accept: application/vnd.github.raw" \
-    -H "Authorization: Bearer ${token}" \
-    "${checksum_api_url}" -o "${checksum_file}"; then
-    rm -rf "${tmp_dir}"
-    echo "Could not download helper checksum ${checksum_name} from ${HELPER_REPO}." >&2
-    return 1
-  fi
-
-  if ! (cd "${tmp_dir}" && sha256sum -c "${checksum_name}"); then
-    rm -rf "${tmp_dir}"
-    echo "Checksum validation failed for ${asset_name}." >&2
-    return 1
-  fi
-
-  install -d "$(dirname "${HELPER_INSTALL_PATH}")"
-  install -m 0755 "${tmp_file}" "${HELPER_INSTALL_PATH}"
-  rm -rf "${tmp_dir}"
-
-  current_version="$(helper_installed_version || true)"
-  if [[ "${current_version}" != "${HELPER_VERSION}" ]]; then
-    echo "Installed helper version '${current_version:-unknown}' does not match expected ${HELPER_VERSION}." >&2
-    return 1
-  fi
-
-  echo "  Installed ${HELPER_NAME} ${current_version} to ${HELPER_INSTALL_PATH}"
+  section "Telnet secret helper (removed)"
+  echo "  Filer CPU/memory/CloudSync DB size via telnet are no longer collected."
+  rm -f "${HELPER_INSTALL_PATH}" "${HELPER_TOKEN_FILE}" 2>/dev/null || true
+  return 0
 }
 
 configure_local_firewall() {
