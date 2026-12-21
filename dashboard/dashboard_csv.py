@@ -1329,6 +1329,8 @@ def display_cell(header, value):
             return ""
         parts = [p.strip() for p in re.split(r"\s*\|\s*", text) if p.strip()]
         return "\n".join(f"{idx}. {name}" for idx, name in enumerate(parts, start=1))
+    if h == "currentvolumestorage":
+        return format_volume_storage(value)
     return value
 
 
@@ -1375,6 +1377,77 @@ def format_bytes(value):
     if unit_idx == 0:
         return f"{int(size)} {units[unit_idx]}"
     return f"{size:.1f} {units[unit_idx]}"
+
+
+_VOLUME_STORAGE_RE = re.compile(
+    r"Total:\s*(?P<total>N/A|Not Applicable|[0-9]+(?:\.[0-9]+)?)\s+"
+    r"Used:\s*(?P<used>N/A|Not Applicable|[0-9]+(?:\.[0-9]+)?)\s+"
+    r"Free:\s*(?P<free>N/A|Not Applicable|[0-9]+(?:\.[0-9]+)?)",
+    re.I,
+)
+
+
+def _volume_storage_number(token):
+    text = str(token or "").strip()
+    if not text or text.upper() in {"N/A", "NA", "NOT APPLICABLE"}:
+        return None
+    return _safe_float(text)
+
+
+def _format_storage_amount(megabytes):
+    """Filer proc.storage.summary volume fields are megabytes."""
+    gigabytes = float(megabytes) / 1024.0
+    if abs(gigabytes) >= 1024.0:
+        return _format_storage_number(gigabytes / 1024.0, "TB")
+    return _format_storage_number(gigabytes, "GB")
+
+
+def _format_storage_number(number, unit):
+    absolute = abs(number)
+    digits = 0 if absolute >= 100 else (1 if absolute >= 10 else 2)
+    text = f"{number:.{digits}f}".rstrip("0").rstrip(".")
+    return f"{text} {unit}"
+
+
+def _storage_percent(part, total):
+    if part is None or total in (None, 0):
+        return None
+    number = (float(part) / float(total)) * 100
+    text = f"{number:.1f}".rstrip("0").rstrip(".")
+    return f"{text}%"
+
+
+def format_volume_storage(value):
+    text = str(value or "").strip()
+    if not text:
+        return value
+    if "%" in text or re.search(r"\b(?:GB|TB)\b", text):
+        return text
+    match = _VOLUME_STORAGE_RE.search(text)
+    if not match:
+        return value
+    total = _volume_storage_number(match.group("total"))
+    used = _volume_storage_number(match.group("used"))
+    free = _volume_storage_number(match.group("free"))
+
+    def piece(label, amount, with_percent):
+        if amount is None:
+            return f"{label}: N/A"
+        shown = _format_storage_amount(amount)
+        if not with_percent:
+            return f"{label}: {shown}"
+        percent = _storage_percent(amount, total)
+        if percent is None:
+            return f"{label}: {shown}"
+        return f"{label}: {shown} ({percent})"
+
+    return "  ".join(
+        (
+            piece("Total", total, False),
+            piece("Used", used, True),
+            piece("Free", free, True),
+        )
+    )
 
 
 def format_percent(value):
