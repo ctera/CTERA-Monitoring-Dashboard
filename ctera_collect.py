@@ -1247,95 +1247,183 @@ def _legacy_perf_monitor_metrics(info):
     return curr_cpu, curr_mem, max_cpu, max_mem
 
 
-def _logout_stats_edge(edge, label):
-    """Close the filer sign-on that was opened only to read CPU and memory."""
-    logout = getattr(edge, "logout", None)
-    if not callable(logout):
-        return
+_STATS_POOL_MAX = 4
+
+
+def _stats_admin_cookies(sess):
+    """Portal cookies for filer sign-on, including load-balancer stickiness cookies."""
+    cookies = {}
     try:
-        logout()
-        logging.info("Logged out stats sign-on for %s.", label)
+        jar = sess._default.cookie_jar._session.cookie_jar  # pylint: disable=protected-access
+        cookies = {morsel.key: morsel.value for morsel in jar}
     except Exception as exc:
-        logging.info("Stats sign-on for %s was already closed (%s).", label, exc)
+        logging.info("Could not read the full admin cookie jar (%s).", exc)
+    try:
+        jsession = sess.get_session_id()
+        if jsession:
+            cookies["JSESSIONID"] = jsession
+    except Exception:
+        pass
+    return cookies
+
+
+def _close_edge_client(edge):
+    """Drop the filer client without logging out through the shared portal session."""
+    try:
+        edge._default.close()  # pylint: disable=protected-access
+    except Exception:
+        pass
+
+
+def _stats_remote_access(sess, filer):
+    """Sign on for /stats with every admin cookie, and skip the migration-service login."""
+    from cterasdk.common import parse_base_object_ref
+    from cterasdk.edge import remote as edge_remote
+
+    tenant = parse_base_object_ref(filer.portal).name
+    ticket = edge_remote.authn_token(sess, tenant, filer.name)
+    edge = edge_remote.create_device_object(filer)
+    try:
+        edge.default.cookie_jar.update_cookies(_stats_admin_cookies(sess), edge.default.baseurl)
+        edge.api.get("/ssologin", params={"ticket": ticket})
+        edge.session().start_session(edge)
+        return edge
+    except Exception:
+        _close_edge_client(edge)
+        raise
+
+
+def _read_edge_cpu_memory(edge):
+    stats = edge.statistics
+    cpu_hour = stats.cpu(EdgeStatsInterval.Hour)
+    mem_hour = stats.memory(EdgeStatsInterval.Hour)
+    cpu_day = stats.cpu(EdgeStatsInterval.Day)
+    mem_day = stats.memory(EdgeStatsInterval.Day)
+    cpu_h = _structured_stats_util_series(cpu_hour, "cpu")
+    mem_h = _structured_stats_util_series(mem_hour, "memory")
+    cpu_d = _structured_stats_util_series(cpu_day, "cpu")
+    mem_d = _structured_stats_util_series(mem_day, "memory")
+    curr_cpu = cpu_h[-1] if cpu_h else _stats_last_value(cpu_hour)
+    curr_mem = mem_h[-1] if mem_h else _stats_last_value(mem_hour)
+    max_cpu = max(cpu_d) if cpu_d else None
+    if max_cpu is None and cpu_h:
+        max_cpu = max(cpu_h)
+    if max_cpu is None:
+        max_cpu = _stats_peak_value(cpu_day) or _stats_peak_value(cpu_hour)
+    max_mem = max(mem_d) if mem_d else None
+    if max_mem is None and mem_h:
+        max_mem = max(mem_h)
+    if max_mem is None:
+        max_mem = _stats_peak_value(mem_day) or _stats_peak_value(mem_hour)
+    return curr_cpu, curr_mem, max_cpu, max_mem
+
+
+def _stats_session_pool(portal_sess):
+    pool = getattr(portal_sess, "_featherdash_stats_pool", None)
+    if pool is None:
+        pool = [portal_sess]
+        portal_sess._featherdash_stats_pool = pool
+    return pool
+
+
+def _open_bound_stats_session(portal_sess):
+    """Open another portal login that bound j_security_check. SDK-only logins are closed."""
+    user = getattr(portal_sess, "_featherdash_user", None)
+    password = getattr(portal_sess, "_featherdash_password", None)
+    host = portal_sess.host() if callable(getattr(portal_sess, "host", None)) else None
+    if not user or password is None or not host:
+        logging.info("Cannot open another stats session: portal login details are missing.")
+        return None
+    verify_ssl = bool(getattr(portal_sess, "_featherdash_verify_ssl", False))
+    for _attempt in range(3):
+        extra = GlobalAdmin(host)
+        try:
+            portal_login(extra, user, password, verify_ssl=verify_ssl)
+        except PortalLoginBlocked:
+            raise
+        except Exception as exc:
+            logging.info("Additional stats login failed (%s).", exc)
+            try:
+                extra.logout()
+            except Exception:
+                pass
+            continue
+        extra._featherdash_user = user
+        extra._featherdash_password = password
+        extra._featherdash_verify_ssl = verify_ssl
+        extra._featherdash_global_admin = bool(getattr(portal_sess, "_featherdash_global_admin", False))
+        if getattr(extra, "_featherdash_sdk_login_only", False):
+            logging.info("Additional stats login did not bind j_security_check; closing it.")
+            try:
+                extra.logout()
+            except Exception:
+                pass
+            continue
+        logging.info("Opened an additional portal session for stats.")
+        return extra
+    return None
+
+
+def _release_stats_pool(portal_sess):
+    """Log out portal sessions opened only so stats can reach another portal server."""
+    pool = getattr(portal_sess, "_featherdash_stats_pool", None) or []
+    for extra in pool:
+        if extra is portal_sess:
+            continue
+        try:
+            extra.logout()
+            logging.info("Logged out additional stats portal session.")
+        except Exception:
+            pass
+    if hasattr(portal_sess, "_featherdash_stats_pool"):
+        portal_sess._featherdash_stats_pool = None
 
 
 def _sdk_statistics_metrics(portal_sess, filer, timeout_sec, label):
-    """CPU/memory via edge SSO + /stats (cterasdk edge.statistics, PR 356+)."""
+    """CPU/memory via a portal session that can sign on to this filer, then /stats."""
     if EdgeStatsInterval is None:
-        return None, None, None, None
-    if not hasattr(filer, "remote_access"):
         return None, None, None, None
     if not getattr(filer, "remoteAccessUrl", None):
         logging.debug("Skipping SDK statistics for %s: missing remoteAccessUrl", label)
         return None, None, None, None
 
-    def _fetch():
-        edge_live = None
+    pool = _stats_session_pool(portal_sess)
+    last_exc = None
+    tried = 0
+    while True:
+        if tried >= len(pool):
+            if len(pool) >= _STATS_POOL_MAX:
+                break
+            extra = _open_bound_stats_session(portal_sess)
+            if extra is None:
+                break
+            pool.append(extra)
+        current = pool[tried]
+        session_no = tried
+        tried += 1
+        edge = None
         try:
-            last_exc = None
-            for attempt in range(3):
-                try:
-                    edge_live = filer.remote_access()
-                    last_exc = None
-                    break
-                except Exception as exc:
-                    last_exc = exc
-                    if "session expired" not in str(exc).lower() or attempt == 2:
-                        raise
-                    logging.info(
-                        "Stats sign-on expired for %s; retrying the same portal session (%s/3)",
-                        label,
-                        attempt + 2,
-                    )
-                    time.sleep(1.0)
-            if last_exc is not None:
-                raise last_exc
-            if not hasattr(edge_live, "statistics"):
-                return None, None, None, None
-            stats = edge_live.statistics
-            cpu_hour = stats.cpu(EdgeStatsInterval.Hour)
-            mem_hour = stats.memory(EdgeStatsInterval.Hour)
-            cpu_day = stats.cpu(EdgeStatsInterval.Day)
-            mem_day = stats.memory(EdgeStatsInterval.Day)
-            cpu_h = _structured_stats_util_series(cpu_hour, "cpu")
-            mem_h = _structured_stats_util_series(mem_hour, "memory")
-            cpu_d = _structured_stats_util_series(cpu_day, "cpu")
-            mem_d = _structured_stats_util_series(mem_day, "memory")
-            curr_cpu = cpu_h[-1] if cpu_h else _stats_last_value(cpu_hour)
-            curr_mem = mem_h[-1] if mem_h else _stats_last_value(mem_hour)
-            max_cpu = max(cpu_d) if cpu_d else None
-            if max_cpu is None and cpu_h:
-                max_cpu = max(cpu_h)
-            if max_cpu is None:
-                max_cpu = _stats_peak_value(cpu_day) or _stats_peak_value(cpu_hour)
-            max_mem = max(mem_d) if mem_d else None
-            if max_mem is None and mem_h:
-                max_mem = max(mem_h)
-            if max_mem is None:
-                max_mem = _stats_peak_value(mem_day) or _stats_peak_value(mem_hour)
-            return curr_cpu, curr_mem, max_cpu, max_mem
+            edge = _stats_remote_access(current, filer)
+            values = _read_edge_cpu_memory(edge)
+            logging.info("Stats for %s succeeded on portal session %s.", label, session_no)
+            return values
+        except Exception as exc:
+            last_exc = exc
+            logging.info(
+                "Stats for %s failed on portal session %s (%s).",
+                label,
+                session_no,
+                _format_collect_error(exc),
+            )
         finally:
-            if edge_live is not None:
-                _logout_stats_edge(edge_live, label)
-
-    try:
-        return _with_timeout(
-            timeout_sec,
-            f"{label}_sdk_stats",
-            lambda: _with_reauth(
-                portal_sess,
-                _fetch,
-                retries=1,
-                label=f"{label}_sdk_stats",
-            ),
-        )
-    except Exception as exc:
-        logging.warning(
-            "SDK statistics unavailable for %s (%s)",
-            label,
-            _format_collect_error(exc),
-        )
-        return None, None, None, None
+            if edge is not None:
+                _close_edge_client(edge)
+    logging.warning(
+        "SDK statistics unavailable for %s (%s)",
+        label,
+        _format_collect_error(last_exc) if last_exc else "no portal session could sign on",
+    )
+    return None, None, None, None
 
 
 def _collect_filer_cpu_memory_metrics(portal_sess, filer, info, *, timeout_stats, name):
@@ -1851,6 +1939,8 @@ def run_filers(self, filename, all_tenants):
     except Exception as e:
         logging.error("Filers task failed: %s", _format_collect_error(e))
         raise
+    finally:
+        _release_stats_pool(self)
     logging.info('Finished filers task.')
 
 
