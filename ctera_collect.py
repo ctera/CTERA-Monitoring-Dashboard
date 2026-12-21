@@ -141,6 +141,12 @@ def _reauth(sess):
     try:
         _ensure_asyncio_event_loop()
         verify_ssl = bool(getattr(sess, "_featherdash_verify_ssl", False))
+        # Close the session we are about to replace. A new login does not close the old one.
+        try:
+            sess.logout()
+            logging.info("Logged out the previous portal session before re-login.")
+        except Exception as logout_exc:
+            logging.info("Previous portal session was already closed (%s).", logout_exc)
         portal_login(sess, user, password, verify_ssl=verify_ssl)
         if global_admin and not _filer_jsonext_force_enabled():
             # One attempt. KBRA returns HTTP 500 on currentPortal; repeating it
@@ -1241,6 +1247,18 @@ def _legacy_perf_monitor_metrics(info):
     return curr_cpu, curr_mem, max_cpu, max_mem
 
 
+def _logout_stats_edge(edge, label):
+    """Close the filer sign-on that was opened only to read CPU and memory."""
+    logout = getattr(edge, "logout", None)
+    if not callable(logout):
+        return
+    try:
+        logout()
+        logging.info("Logged out stats sign-on for %s.", label)
+    except Exception as exc:
+        logging.info("Stats sign-on for %s was already closed (%s).", label, exc)
+
+
 def _sdk_statistics_metrics(portal_sess, filer, timeout_sec, label):
     """CPU/memory via edge SSO + /stats (cterasdk edge.statistics, PR 356+)."""
     if EdgeStatsInterval is None:
@@ -1253,48 +1271,52 @@ def _sdk_statistics_metrics(portal_sess, filer, timeout_sec, label):
 
     def _fetch():
         edge_live = None
-        last_exc = None
-        for attempt in range(3):
-            try:
-                edge_live = filer.remote_access()
-                last_exc = None
-                break
-            except Exception as exc:
-                last_exc = exc
-                if "session expired" not in str(exc).lower() or attempt == 2:
-                    raise
-                logging.info(
-                    "Stats sign-on expired for %s; retrying the same portal session (%s/3)",
-                    label,
-                    attempt + 2,
-                )
-                time.sleep(1.0)
-        if last_exc is not None:
-            raise last_exc
-        if not hasattr(edge_live, "statistics"):
-            return None, None, None, None
-        stats = edge_live.statistics
-        cpu_hour = stats.cpu(EdgeStatsInterval.Hour)
-        mem_hour = stats.memory(EdgeStatsInterval.Hour)
-        cpu_day = stats.cpu(EdgeStatsInterval.Day)
-        mem_day = stats.memory(EdgeStatsInterval.Day)
-        cpu_h = _structured_stats_util_series(cpu_hour, "cpu")
-        mem_h = _structured_stats_util_series(mem_hour, "memory")
-        cpu_d = _structured_stats_util_series(cpu_day, "cpu")
-        mem_d = _structured_stats_util_series(mem_day, "memory")
-        curr_cpu = cpu_h[-1] if cpu_h else _stats_last_value(cpu_hour)
-        curr_mem = mem_h[-1] if mem_h else _stats_last_value(mem_hour)
-        max_cpu = max(cpu_d) if cpu_d else None
-        if max_cpu is None and cpu_h:
-            max_cpu = max(cpu_h)
-        if max_cpu is None:
-            max_cpu = _stats_peak_value(cpu_day) or _stats_peak_value(cpu_hour)
-        max_mem = max(mem_d) if mem_d else None
-        if max_mem is None and mem_h:
-            max_mem = max(mem_h)
-        if max_mem is None:
-            max_mem = _stats_peak_value(mem_day) or _stats_peak_value(mem_hour)
-        return curr_cpu, curr_mem, max_cpu, max_mem
+        try:
+            last_exc = None
+            for attempt in range(3):
+                try:
+                    edge_live = filer.remote_access()
+                    last_exc = None
+                    break
+                except Exception as exc:
+                    last_exc = exc
+                    if "session expired" not in str(exc).lower() or attempt == 2:
+                        raise
+                    logging.info(
+                        "Stats sign-on expired for %s; retrying the same portal session (%s/3)",
+                        label,
+                        attempt + 2,
+                    )
+                    time.sleep(1.0)
+            if last_exc is not None:
+                raise last_exc
+            if not hasattr(edge_live, "statistics"):
+                return None, None, None, None
+            stats = edge_live.statistics
+            cpu_hour = stats.cpu(EdgeStatsInterval.Hour)
+            mem_hour = stats.memory(EdgeStatsInterval.Hour)
+            cpu_day = stats.cpu(EdgeStatsInterval.Day)
+            mem_day = stats.memory(EdgeStatsInterval.Day)
+            cpu_h = _structured_stats_util_series(cpu_hour, "cpu")
+            mem_h = _structured_stats_util_series(mem_hour, "memory")
+            cpu_d = _structured_stats_util_series(cpu_day, "cpu")
+            mem_d = _structured_stats_util_series(mem_day, "memory")
+            curr_cpu = cpu_h[-1] if cpu_h else _stats_last_value(cpu_hour)
+            curr_mem = mem_h[-1] if mem_h else _stats_last_value(mem_hour)
+            max_cpu = max(cpu_d) if cpu_d else None
+            if max_cpu is None and cpu_h:
+                max_cpu = max(cpu_h)
+            if max_cpu is None:
+                max_cpu = _stats_peak_value(cpu_day) or _stats_peak_value(cpu_hour)
+            max_mem = max(mem_d) if mem_d else None
+            if max_mem is None and mem_h:
+                max_mem = max(mem_h)
+            if max_mem is None:
+                max_mem = _stats_peak_value(mem_day) or _stats_peak_value(mem_hour)
+            return curr_cpu, curr_mem, max_cpu, max_mem
+        finally:
+            if edge_live is not None:
+                _logout_stats_edge(edge_live, label)
 
     try:
         return _with_timeout(
@@ -2875,6 +2897,14 @@ def _portal_prelogin_opener(verify_ssl=False):
     return urllib.request.build_opener(*handlers), jar
 
 
+def _logout_urllib_session(opener, base):
+    """Close a form-login session that will not be kept."""
+    if opener is None or not base:
+        return
+    _final, code, _headers = _portal_http_get(opener, f"{base}logout")
+    logging.info("Logged out abandoned portal form session (HTTP %s).", code)
+
+
 def _portal_http_get(opener, url):
     import urllib.error
 
@@ -3095,9 +3125,10 @@ def portal_login(sess, username, password, verify_ssl=False):
                 if getattr(sess, "_featherdash_ctera_token", None):
                     return
         logging.info(
-            "Could not bind j_security_check session (%s); dropping that session and using SDK login only.",
+            "Could not bind j_security_check session (%s); logging that session out and using SDK login only.",
             bind_exc,
         )
+        _logout_urllib_session(opener, base)
         try:
             _sdk_login_fresh(sess, username, password)
         except Exception as first_exc:
