@@ -26,7 +26,7 @@ This installer supports Ubuntu/Debian and RHEL-style systems (`dnf` / `yum`) **w
 | CTERA Portal server OVA | Supported | Use the Portal OVA / portal Linux image when that is your standard host |
 | RHEL | Supported only when registered | Unregistered RHEL often cannot install `nginx` / `sshpass`; installer stops with register steps |
 | CentOS | Best effort | Older CentOS versions may require additional package adjustments |
-| Windows | Not supported | Windows can be used to open docs or reach GitHub in a browser, but the dashboard service must run on Linux with outbound internet for install/upgrade |
+| Windows | Not supported | Windows can be used to open docs or reach GitHub in a browser, but the dashboard service must run on Linux |
 
 Required packages include `nginx` and `sshpass`. If install fails on RHEL because repos are missing, register the host with Red Hat subscription-manager, or use Ubuntu / Rocky / Alma / a CTERA Portal server OVA.
 
@@ -91,7 +91,7 @@ Install requires outbound internet on the monitoring server for:
 - OS package repos (`apt` / `dnf` / `yum`: `nginx`, `sshpass`, Python, etc.)
 - PyPI (`pip install -r requirements.txt`)
 
-There is **no offline / air-gapped installer**. Use the one-command install below.
+Use the one-command install when the server can reach the internet. Use the offline install when it cannot.
 
 MainDB root (or sudo-to-root) access is required during setup. The installer switches ongoing access to an installed SSH key afterward.
 
@@ -106,6 +106,32 @@ This stages the package under `/tmp/ctera-monitoring-dashboard` and installs to:
 ```text
 /opt/monitoring/ctera-monitoring-dashboard
 ```
+
+## Offline install
+
+Use this when the monitoring server has no internet. On a machine that does have internet, prepare the offline directory (`install-offline.sh`, `ctera-monitoring-dashboard.tar.gz`, `wheels/`, and `packages/`), then copy that whole directory to the server as `/tmp/ctera-offline-install`.
+
+On the server, as root:
+
+```bash
+cd /tmp/ctera-offline-install && bash install-offline.sh
+```
+
+The script reads `/etc/os-release` and installs the matching package folder. You do not choose the operating system.
+
+| What the server reports | Package folder |
+|---|---|
+| CentOS, RHEL, Rocky, AlmaLinux, or Oracle Linux 9 | `packages/el9` |
+| Those systems, version 8 | `packages/el8` |
+| Ubuntu 22.04 | `packages/ubuntu-22.04` |
+| Ubuntu 24.04 | `packages/ubuntu-24.04` |
+| Debian 12 | `packages/debian-12` |
+
+`wheels/` is shared. Those files are Linux x86_64, Python 3.11. The script does not contact a package repository or PyPI. Answer **Y** when the installer asks to continue.
+
+`nginx`, `sshpass`, `curl`, `jq`, and `sqlite3` must already be installed on the server. The script stops if one of them is missing.
+
+The prepared directory includes `packages/el9` (CentOS Stream 9, RHEL 9, Rocky 9, AlmaLinux 9, and a CTERA Portal image that reports CentOS Stream 9). The same command uses the other folders once those packages are added.
 
 ## Install behind an HTTP/HTTPS proxy
 
